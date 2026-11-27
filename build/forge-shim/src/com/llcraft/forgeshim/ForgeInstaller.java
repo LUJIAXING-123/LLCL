@@ -33,7 +33,17 @@ import java.util.List;
 public final class ForgeInstaller
 {
     private static final String MIRROR_NAME = "bmclapi";
-    private static final String MIRROR_URL = "http://bmclapi.bangbang93.com/maven/";
+
+    /**
+     * 镜像地址必须和 PCL 用的完全一致：
+     * 用 bmclapi2 这个域名、走 https、并且<b>结尾不带斜杠</b>。
+     *
+     * <p>安装器拼地址的方式是 {@code mirror.getUrl() + "/" + 相对路径}，
+     * 结尾多一个斜杠就会变成 {@code //maven/...}，一部分 CDN 节点会把它当成
+     * 不存在的路径返回 404，安装器随即重试——表现就是「装得特别慢」，
+     * 网络稍差时还会直接失败。之前用的旧域名 bmclapi 也会先吃一次跳转。</p>
+     */
+    private static final String MIRROR_URL = "https://bmclapi2.bangbang93.com/maven";
 
     public static void main(String[] args)
     {

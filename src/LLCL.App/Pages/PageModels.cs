@@ -69,6 +69,17 @@ public sealed class VersionItem
     public string Url { get; init; } = string.Empty;
 }
 
+/// <summary>加载器版本列表项（右列）。</summary>
+public sealed class LoaderVersionItem
+{
+    public string Version { get; init; } = string.Empty;
+
+    /// <summary>「推荐」之类的标注，没有则为空。</summary>
+    public string Note { get; init; } = string.Empty;
+
+    public string TypeDisplay { get; init; } = string.Empty;
+}
+
 public sealed class PeerItem : System.ComponentModel.INotifyPropertyChanged
 {
     public string Name { get; init; } = string.Empty;

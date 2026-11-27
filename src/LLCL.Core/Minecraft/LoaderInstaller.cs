@@ -279,6 +279,42 @@ public static class LoaderInstaller
     }
 
     /// <summary>
+    /// 确保原版版本已安装。已装且 JSON 完整时直接返回，不做任何下载。
+    /// </summary>
+    private static async Task EnsureVanillaInstalledAsync(string mcVersion,
+        IProgress<(string step, double ratio)>? progress, CancellationToken ct)
+    {
+        try
+        {
+            var jsonPath = Path.Combine(Paths.VersionsDir, mcVersion, $"{mcVersion}.json");
+            if (File.Exists(jsonPath) && new FileInfo(jsonPath).Length > 0)
+            {
+                Logger.Info($"原版 {mcVersion} 已安装，跳过下载");
+                return;
+            }
+
+            Logger.Info($"原版 {mcVersion} 缺失，先安装以便安装器跳过 Mojang 直连下载");
+
+            var sub = progress is null
+                ? null
+                : new Progress<(string step, double ratio)>(p =>
+                    progress.Report(($"准备原版 {mcVersion}：{p.step}", p.ratio * 0.2)));
+
+            await VanillaInstaller.InstallAsync(mcVersion, Paths.VersionsDir, sub, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // 装不上就先继续，让安装器自己去试；失败会在安装阶段暴露
+            Logger.Warn($"预装原版 {mcVersion} 失败，交由安装器处理: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 确保游戏目录下存在 launcher_profiles.json。
     /// <para>
     /// Forge / NeoForge 的官方安装器在解析参数后会检查这个文件，
@@ -658,6 +694,12 @@ public static class LoaderInstaller
         // 没有就直接报「you need to run the launcher first」并以退出码 1 结束。
         // LLCL 从不生成这个文件，所以先补一个最小可用的。
         EnsureLauncherProfiles();
+
+        // 先把原版装好。
+        // Forge 安装器自己也会去补原版，但它直连 Mojang，不走任何镜像，
+        // 在国内网络下这一步往往是整个安装最慢的部分（几分钟到十几分钟），
+        // 而且容易超时失败。由我们先装好，安装器发现版本目录已存在就会跳过。
+        await EnsureVanillaInstalledAsync(mcVersion, progress, ct).ConfigureAwait(false);
 
         progress?.Report(($"下载 {label} 安装器", 0.05));
 

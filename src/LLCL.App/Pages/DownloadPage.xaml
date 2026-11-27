@@ -111,17 +111,20 @@
                     </ListView>
                 </Grid>
 
-                <!-- 模组加载器 -->
+                <!-- 模组加载器：与原版下载一致的双列表布局 -->
                 <Grid x:Name="PanelLoader" RowSpacing="12" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <TextBlock Text="模组加载器" FontSize="18" FontWeight="SemiBold" />
 
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                    <!-- 第一行筛选：加载器 -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="12">
                         <RadioButton x:Name="LoaderFabric" Content="Fabric" GroupName="Loader" Checked="Loader_Changed" />
                         <RadioButton x:Name="LoaderQuilt" Content="Quilt" GroupName="Loader" Checked="Loader_Changed" />
                         <RadioButton x:Name="LoaderForge" Content="Forge" GroupName="Loader" Checked="Loader_Changed" />
@@ -129,29 +132,85 @@
                                      Checked="Loader_Changed" />
                     </StackPanel>
 
-                    <StackPanel Grid.Row="2" Spacing="12">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="McVersionCombo" Header="游戏版本" HorizontalAlignment="Stretch"
-                                      SelectionChanged="McVersion_Changed" />
-                            <ComboBox Grid.Column="1" x:Name="LoaderVersionCombo" Header="加载器版本"
-                                      HorizontalAlignment="Stretch" />
+                    <!-- 第二行筛选：搜索 -->
+                    <AutoSuggestBox Grid.Row="2" x:Name="LoaderSearchBox" PlaceholderText="搜索游戏版本号"
+                                    QuerySubmitted="LoaderSearch_Submitted"
+                                    TextChanged="LoaderSearch_TextChanged" />
+
+                    <!-- 两列：左游戏版本，右加载器版本 -->
+                    <Grid Grid.Row="3" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Grid RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="游戏版本" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <ListView Grid.Row="1" x:Name="McVersionList" SelectionMode="Single"
+                                      SelectionChanged="McVersionList_SelectionChanged">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:VersionItem">
+                                        <Grid Padding="0,6" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Id}" FontWeight="SemiBold" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind TypeDisplay}" FontSize="11"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
                         </Grid>
 
-                        <Border Style="{StaticResource CardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock x:Name="LoaderSummary" Style="{StaticResource SubHeaderTextStyle}"
-                                           TextWrapping="Wrap" />
-                                <TextBlock x:Name="LoaderNote" FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <Button x:Name="InstallLoaderButton" Content="下载并安装"
-                                        Style="{StaticResource AccentButtonStyle}" Click="InstallLoader_Click" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                        <Grid Grid.Column="1" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="加载器版本" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <ListView Grid.Row="1" x:Name="LoaderVersionList" SelectionMode="Single"
+                                      SelectionChanged="LoaderVersionList_SelectionChanged">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:LoaderVersionItem">
+                                        <Grid Padding="0,6" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{x:Bind Version}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{x:Bind Note}" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{x:Bind TypeDisplay}" FontSize="11"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </Grid>
+                    </Grid>
+
+                    <Border Grid.Row="4" Style="{StaticResource CardStyle}">
+                        <StackPanel Spacing="10">
+                            <TextBlock x:Name="LoaderSummary" Style="{StaticResource SubHeaderTextStyle}"
+                                       TextWrapping="Wrap" />
+                            <TextBlock x:Name="LoaderNote" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Button x:Name="InstallLoaderButton" Content="下载并安装"
+                                    Style="{StaticResource AccentButtonStyle}" Click="InstallLoader_Click" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
 
                 <!-- 社区资源 -->
@@ -161,20 +220,28 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
+                    <!-- 标题与筛选同一行：游戏版本 / 加载器紧挨着来源下拉框 -->
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="ResourceTitle" Text="模组" FontSize="18" FontWeight="SemiBold"
                                    VerticalAlignment="Center" />
-                        <ComboBox Grid.Column="1" x:Name="ResourceSourceCombo" SelectedIndex="0"
+                        <ComboBox Grid.Column="1" x:Name="ResourceGameVersionCombo" Width="130"
+                                  PlaceholderText="全部版本"
+                                  SelectionChanged="ResourceFilter_Changed" />
+                        <ComboBox Grid.Column="2" x:Name="ResourceLoaderCombo" Width="120"
+                                  PlaceholderText="全部加载器"
+                                  SelectionChanged="ResourceFilter_Changed" />
+                        <ComboBox Grid.Column="3" x:Name="ResourceSourceCombo" SelectedIndex="0"
                                   Width="130" />
                     </Grid>
 
                     <Grid Grid.Row="1" RowSpacing="10">
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
@@ -183,20 +250,7 @@
                         <AutoSuggestBox x:Name="ResourceSearchBox" PlaceholderText="搜索名称或描述（同时查询 Modrinth 与 CurseForge）"
                                         QuerySubmitted="ResourceSearch_Submitted" />
 
-                        <!-- 筛选行：与 PCL 一致，列表页就能筛版本与加载器 -->
-                        <Grid Grid.Row="1" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="ResourceGameVersionCombo" Header="游戏版本" Width="150"
-                                      SelectionChanged="ResourceFilter_Changed" />
-                            <ComboBox Grid.Column="1" x:Name="ResourceLoaderCombo" Header="加载器" Width="130"
-                                      SelectionChanged="ResourceFilter_Changed" />
-                        </Grid>
-
-                        <ListView Grid.Row="2" x:Name="ResourceList" SelectionMode="Single"
+                        <ListView Grid.Row="1" x:Name="ResourceList" SelectionMode="Single"
                                   SelectionChanged="ResourceList_SelectionChanged" IsItemClickEnabled="True"
                                   ItemClick="ResourceList_ItemClick">
                             <ListView.ItemTemplate>
@@ -238,7 +292,7 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <Grid Grid.Row="3" Margin="0,8,0,0" ColumnSpacing="8">
+                        <Grid Grid.Row="2" Margin="0,8,0,0" ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -435,6 +489,7 @@
         </Border>
     </Grid>
 </Page>
+
 
 
 

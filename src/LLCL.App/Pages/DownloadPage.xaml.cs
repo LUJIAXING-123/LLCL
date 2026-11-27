@@ -85,16 +85,30 @@ public sealed partial class DownloadPage : Page
     {
         if (_manifest is null) return;
 
-        var current = McVersionCombo.SelectedItem as string;
+        var current = SelectedMcVersion();
 
-        McVersionCombo.Items.Clear();
-        foreach (var version in _manifest.Versions.Where(v => v.Type == "release").Take(120))
-            McVersionCombo.Items.Add(version.Id);
+        // 左列：可安装的游戏版本
+        var items = _manifest.Versions
+            .Where(v => v.Type == "release")
+            .Take(120)
+            .Select(v => new VersionItem
+            {
+                Id = v.Id,
+                TypeDisplay = "正式版",
+                ReleaseDate = FormatReleaseDate(v.ReleaseTime)
+            })
+            .ToList();
 
-        if (current is not null && McVersionCombo.Items.Contains(current))
-            McVersionCombo.SelectedItem = current;
-        else if (McVersionCombo.Items.Count > 0)
-            McVersionCombo.SelectedIndex = 0;
+        McVersionList.ItemsSource = items;
+
+        if (!string.IsNullOrEmpty(current))
+        {
+            var match = items.FirstOrDefault(i => i.Id == current);
+            if (match is not null) McVersionList.SelectedItem = match;
+        }
+
+        if (McVersionList.SelectedItem is null && items.Count > 0)
+            McVersionList.SelectedIndex = 0;
 
         PopulateDetailGameVersions();
 
@@ -102,12 +116,22 @@ public sealed partial class DownloadPage : Page
         if (_section == "loader") _ = LoadLoaderVersionsAsync();
 
         // 后台预热四种加载器版本，切过去时无需等待网络
-        var defaultMc = McVersionCombo.SelectedItem as string;
+        var defaultMc = SelectedMcVersion();
         if (!string.IsNullOrEmpty(defaultMc)) PrefetchLoaders(defaultMc);
 
         // 后台预热社区资源首页，切到模组/整合包等分类时立即出结果
         PrefetchResources();
     }
+
+    /// <summary>当前选中的游戏版本（加载器页左列）。</summary>
+    private string? SelectedMcVersion()
+        => (McVersionList?.SelectedItem as VersionItem)?.Id;
+
+    /// <summary>版本清单里的发布时间是字符串，这里只取日期部分，解析失败就不显示。</summary>
+    private static string FormatReleaseDate(string? raw)
+        => DateTime.TryParse(raw, out var time)
+            ? time.ToLocalTime().ToString("yyyy-MM-dd")
+            : string.Empty;
 
     /// <summary>
     /// 填充二级页面的游戏版本下拉框。
@@ -253,6 +277,7 @@ public sealed partial class DownloadPage : Page
             if (!ReferenceEquals(other, list)) other.SelectedItem = null;
 
         _section = tag;
+        Logger.Debug($"[下载] 切换到分类 {tag}");
         ApplySection();
     }
 
@@ -278,6 +303,8 @@ public sealed partial class DownloadPage : Page
                 _ => "光影"
             };
             PanelResource.Visibility = Visibility.Visible;
+
+            UpdateResourceFilterVisibility();
             _ = SearchResourcesAsync();
         }
 
@@ -410,7 +437,7 @@ public sealed partial class DownloadPage : Page
 
     private async Task LoadLoaderVersionsAsync()
     {
-        var mc = McVersionCombo.SelectedItem as string;
+        var mc = SelectedMcVersion();
 
         // 游戏版本未就绪时不做查询；等 PopulateMcVersions 选好默认项后会再次调用
         if (string.IsNullOrEmpty(mc)) return;
@@ -424,7 +451,7 @@ public sealed partial class DownloadPage : Page
             return;
         }
 
-        LoaderVersionCombo.Items.Clear();
+        LoaderVersionList.ItemsSource = null;
         LoaderSummary.Text = "正在查询加载器版本…";
         InstallLoaderButton.IsEnabled = false;
 
@@ -441,17 +468,24 @@ public sealed partial class DownloadPage : Page
         }
     }
 
-    /// <summary>把查询结果填入下拉框并自动选中最新版本。</summary>
+    /// <summary>把查询结果填入右列列表并自动选中最新版本。</summary>
     private void ApplyLoaderVersions(List<LoaderVersionInfo> versions, string mc)
     {
-        LoaderVersionCombo.Items.Clear();
-        foreach (var v in versions.Take(80)) LoaderVersionCombo.Items.Add(v.Version);
+        var items = versions
+            .Take(80)
+            .Select((v, index) => new LoaderVersionItem
+            {
+                Version = v.Version,
+                // 第一条是最新版本，标一下让用户知道可以直接装
+                Note = index == 0 ? "最新" : string.Empty,
+                TypeDisplay = v.Stable ? "稳定" : string.Empty
+            })
+            .ToList();
 
-        if (LoaderVersionCombo.Items.Count > 0)
-        {
-            // 自动选中最新版本，用户无需手动点选即可安装
-            LoaderVersionCombo.SelectedIndex = 0;
-        }
+        LoaderVersionList.ItemsSource = items;
+
+        // 自动选中最新版本，用户无需手动点选即可安装
+        if (items.Count > 0) LoaderVersionList.SelectedIndex = 0;
 
         LoaderSummary.Text = versions.Count == 0
             ? $"未找到适用于 {mc} 的 {CurrentLoaderName()} 版本"
@@ -517,9 +551,59 @@ public sealed partial class DownloadPage : Page
 
     private void Loader_Changed(object sender, RoutedEventArgs e) => _ = LoadLoaderVersionsAsync();
 
-    private void McVersion_Changed(object sender, SelectionChangedEventArgs e)
+    /// <summary>左列换了游戏版本，重新查右列的加载器版本。</summary>
+    private void McVersionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loaded && _section == "loader") _ = LoadLoaderVersionsAsync();
+    }
+
+    /// <summary>右列选中具体加载器版本后，刷新说明与安装按钮文案。</summary>
+    private void LoaderVersionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SelectedLoaderVersion() is not { Length: > 0 } version) return;
+
+        var mc = SelectedMcVersion();
+        if (string.IsNullOrEmpty(mc)) return;
+
+        LoaderSummary.Text = $"{CurrentLoaderName()} {version} · {mc}";
+    }
+
+    /// <summary>当前选中的加载器版本（右列）。</summary>
+    private string? SelectedLoaderVersion()
+        => (LoaderVersionList?.SelectedItem as LoaderVersionItem)?.Version;
+
+    private void LoaderSearch_Submitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+        => ApplyLoaderSearch();
+
+    private void LoaderSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+        => ApplyLoaderSearch();
+
+    /// <summary>
+    /// 搜索游戏版本。作用在左列，右列保持不变——
+    /// 用户是在挑「给哪个版本装」，不是筛选加载器版本号。
+    /// </summary>
+    private void ApplyLoaderSearch()
+    {
+        if (_manifest is null) return;
+
+        var keyword = LoaderSearchBox.Text?.Trim() ?? string.Empty;
+
+        var items = _manifest.Versions
+            .Where(v => v.Type == "release")
+            .Where(v => keyword.Length == 0 ||
+                        v.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .Take(120)
+            .Select(v => new VersionItem
+            {
+                Id = v.Id,
+                TypeDisplay = "正式版",
+                ReleaseDate = FormatReleaseDate(v.ReleaseTime)
+            })
+            .ToList();
+
+        McVersionList.ItemsSource = items;
+
+        if (items.Count > 0) McVersionList.SelectedIndex = 0;
     }
 
     /// <summary>
@@ -569,8 +653,8 @@ public sealed partial class DownloadPage : Page
     }
     private async void InstallLoader_Click(object sender, RoutedEventArgs e)
     {
-        var mc = McVersionCombo.SelectedItem as string;
-        var loaderVersion = LoaderVersionCombo.SelectedItem as string;
+        var mc = SelectedMcVersion();
+        var loaderVersion = SelectedLoaderVersion();
         if (mc is null || loaderVersion is null || _busy) return;
 
         BeginBusy();
@@ -682,7 +766,7 @@ public sealed partial class DownloadPage : Page
 
     /// <summary>
     /// 初始化资源列表页的版本 / 加载器筛选。
-    /// 版本列表取自已安装版本 + 常见版本，避免下拉框空着。
+    /// 两个下拉框都用「全部」作为首项，其余按需填充。
     /// </summary>
     private void InitResourceFilters()
     {
@@ -695,18 +779,56 @@ public sealed partial class DownloadPage : Page
         ResourceGameVersionCombo.Items.Clear();
         ResourceGameVersionCombo.Items.Add("全部");
 
-        // 已安装版本优先，补上最新几个正式版，便于挑选
-        var installed = VersionManager.ScanAll()
-            .Select(v => VersionManager.DetectLoader(VersionLoader.Load(v.Id)).Name == "vanilla"
-                ? v.Id
-                : VersionLoader.Load(v.Id).InheritsFrom ?? v.Id)
-            .Where(v => !string.IsNullOrWhiteSpace(v))
-            .Distinct()
-            .OrderByDescending(v => v, Comparer<string>.Create(CompareVersion));
+        // 已安装版本优先（取它们对应的原版版本号），其余给几个常见正式版兜底
+        var installed = new List<string>();
 
-        foreach (var v in installed) ResourceGameVersionCombo.Items.Add(v);
+        try
+        {
+            foreach (var entry in VersionManager.ScanAll())
+            {
+                var id = entry.Id;
+                // 加载器版本的目录名形如 1.20.1-forge-47.4.22，取前面的原版号
+                var dash = id.IndexOf("-forge-", StringComparison.OrdinalIgnoreCase);
+                if (dash > 0) id = id[..dash];
+                dash = id.IndexOf("-fabric", StringComparison.OrdinalIgnoreCase);
+                if (dash > 0) id = id[..dash];
+                dash = id.IndexOf("-neoforge", StringComparison.OrdinalIgnoreCase);
+                if (dash > 0) id = id[..dash];
+                dash = id.IndexOf("-quilt", StringComparison.OrdinalIgnoreCase);
+                if (dash > 0) id = id[..dash];
+
+                if (!string.IsNullOrWhiteSpace(id)) installed.Add(id);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"读取已安装版本用于筛选失败: {ex.Message}");
+        }
+
+        foreach (var id in installed
+                     .Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderByDescending(v => v, Comparer<string>.Create(CompareVersion)))
+        {
+            ResourceGameVersionCombo.Items.Add(id);
+        }
 
         ResourceGameVersionCombo.SelectedIndex = 0;
+    }
+
+    /// <summary>
+    /// 加载器筛选只在模组与整合包下有意义，资源包 / 光影没有加载器概念。
+    /// </summary>
+    private void UpdateResourceFilterVisibility()
+    {
+        var supportsLoader = _section is "mod" or "modpack";
+
+        ResourceLoaderCombo.Visibility = supportsLoader
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        // 切走时把已选的加载器清掉，避免带着它去搜资源包
+        if (!supportsLoader && ResourceLoaderCombo.SelectedIndex > 0)
+            ResourceLoaderCombo.SelectedIndex = 0;
     }
 
     /// <summary>粗糙的版本比较，够用于排序下拉项。</summary>
@@ -1108,16 +1230,11 @@ public sealed partial class DownloadPage : Page
 
         DetailStatus.Text = $"整合包已安装为版本「{instanceId}」，可在首页启动";
 
-        // 刷新左侧版本列表，让新实例立即可见
-        try
-        {
-            var entries = VersionManager.ScanAll().Where(e => !e.IsBroken).ToList();
-            VersionList.ItemsSource = entries;
-        }
-        catch (Exception ex)
-        {
-            Logger.Warn($"刷新版本列表失败: {ex.Message}");
-        }
+        // 左侧列表是「可下载的原版版本」，不是已安装版本，所以这里不需要动它。
+        // 之前这里错误地把 VersionManager.ScanAll() 的结果直接赋给 VersionList，
+        // 而该列表的模板类型是 VersionItem，取模板值时抛
+        // 「VersionEntry 不是投影类型」的 ArgumentException，弹出严重错误框。
+        // 已安装版本的变化由 VersionManager.VersionsChanged 广播，首页与版本列表页会自行刷新。
     }
 
     #endregion
@@ -1240,6 +1357,14 @@ public sealed partial class DownloadPage : Page
             }
 
             UpdatePageButtons();
+
+            // 换分类 / 换筛选后回到顶部，否则新结果可能停在上一批的滚动位置
+            if (page == 1)
+            {
+                try { ResourceList.ScrollIntoView(cards.FirstOrDefault()); } catch { }
+            }
+
+            Logger.Info($"[资源] {_resourceType} 第 {page} 页，{batch.Count} 条");
         }
         catch (Exception ex)
         {
@@ -2213,6 +2338,7 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
 
 
 

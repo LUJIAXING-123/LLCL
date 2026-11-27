@@ -70,3 +70,7 @@ tools/**/obj/
 # 参考源码，不纳入版本控制
 pcl/
 pclce/
+
+dist/
+tests/**/TestResults/
+
