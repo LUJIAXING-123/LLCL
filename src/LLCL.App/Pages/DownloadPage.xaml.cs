@@ -46,6 +46,8 @@ public sealed partial class DownloadPage : Page
             if (_loaded) _ = SearchResourcesAsync();
         };
 
+        InitResourceFilters();
+
         DownloadQueue.Changed += OnQueueChanged;
         VersionManager.VersionsChanged += OnVersionsChanged;
         DownloadQueue.ProgressUpdated += OnQueueProgress;
@@ -116,12 +118,39 @@ public sealed partial class DownloadPage : Page
         if (_manifest is null) return;
 
         DetailGameVersionCombo.Items.Clear();
+
+        // 列表页已经选过游戏版本 / 加载器时，把选中的值放到最前面并默认选中，
+        // 这样从列表点进详情不用再重选一次。
+        var preferredVersion = _resourceGameVersion;
+        var preferredLoader = _resourceLoader;
+
         DetailGameVersionCombo.Items.Add("全部版本");
+        if (!string.IsNullOrWhiteSpace(preferredVersion) &&
+            DetailGameVersionCombo.Items.Contains(preferredVersion) == false)
+        {
+            DetailGameVersionCombo.Items.Add(preferredVersion);
+        }
 
         foreach (var version in _manifest.Versions.Where(v => v.Type == "release").Take(120))
+        {
+            if (version.Id == preferredVersion) continue;
             DetailGameVersionCombo.Items.Add(version.Id);
+        }
 
-        DetailGameVersionCombo.SelectedIndex = 0;
+        DetailGameVersionCombo.SelectedIndex =
+            string.IsNullOrWhiteSpace(preferredVersion) ? 0
+            : DetailGameVersionCombo.Items.IndexOf(preferredVersion) is var i && i >= 0 ? i : 0;
+
+        // 加载器同理：优先选中列表页筛的那个
+        if (DetailLoaderCombo.ItemsSource is IEnumerable<string> options)
+        {
+            var list = options.ToList();
+            var index = string.IsNullOrWhiteSpace(preferredLoader)
+                ? 0
+                : list.FindIndex(o => string.Equals(o, preferredLoader, StringComparison.OrdinalIgnoreCase));
+
+            DetailLoaderCombo.SelectedIndex = index >= 0 ? index : 0;
+        }
     }
 
     private void ResourceVersion_Changed(object sender, SelectionChangedEventArgs e)
@@ -291,9 +320,21 @@ public sealed partial class DownloadPage : Page
 
     #region 原版
 
-    private void FilterVersions()
+    /// <summary>
+    /// 判断是否为愚人节版本。
+    /// 官方清单不提供这个分类，只能按已知版本 ID 匹配；
+    /// 这里覆盖历年常见条目，未收录的新版本可后续补充。
+    /// </summary>
+    private static bool IsAprilFools(string id) => id.ToLowerInvariant() switch
     {
-        if (_manifest is null) return;
+        "2.0" or "15w14a" or "1.rv-pre1" or "3d shareware v1.34" => true,
+        "20w14infinite" or "22w13oneblockatatime" => true,
+        "23w13a_or_b" or "24w14potato" or "25w14craftmine" => true,
+        _ => false
+    };
+
+    private void FilterVersions()
+    {        if (_manifest is null) return;
 
         var query = SearchBox.Text?.Trim() ?? string.Empty;
         var types = new List<string>();
@@ -301,10 +342,22 @@ public sealed partial class DownloadPage : Page
         else if (RadioSnapshot.IsChecked == true) types.Add("snapshot");
         else if (RadioOld.IsChecked == true) types.AddRange(["old_alpha", "old_beta"]);
 
+        // 愚人节版本没有独立 type，靠版本 ID 识别。
+        // 官方清单里它们多为快照，也有一部分被标成 old_beta，所以这里单独匹配。
+        var aprilOnly = RadioApril.IsChecked == true;
+
         _versions.Clear();
         foreach (var version in _manifest.Versions)
         {
-            if (types.Count > 0 && !types.Contains(version.Type)) continue;
+            if (aprilOnly)
+            {
+                if (!IsAprilFools(version.Id)) continue;
+            }
+            else
+            {
+                if (types.Count > 0 && !types.Contains(version.Type)) continue;
+            }
+
             if (query.Length > 0 && !version.Id.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
 
             _versions.Add(new VersionItem
@@ -626,6 +679,62 @@ public sealed partial class DownloadPage : Page
 
     /// <summary>加载器选项。第一项表示不限制。</summary>
     private static readonly string[] LoaderOptions = ["不限", "fabric", "forge", "neoforge", "quilt"];
+
+    /// <summary>
+    /// 初始化资源列表页的版本 / 加载器筛选。
+    /// 版本列表取自已安装版本 + 常见版本，避免下拉框空着。
+    /// </summary>
+    private void InitResourceFilters()
+    {
+        ResourceLoaderCombo.Items.Clear();
+        ResourceLoaderCombo.Items.Add("全部");
+        foreach (var loader in new[] { "fabric", "forge", "neoforge", "quilt" })
+            ResourceLoaderCombo.Items.Add(loader);
+        ResourceLoaderCombo.SelectedIndex = 0;
+
+        ResourceGameVersionCombo.Items.Clear();
+        ResourceGameVersionCombo.Items.Add("全部");
+
+        // 已安装版本优先，补上最新几个正式版，便于挑选
+        var installed = VersionManager.ScanAll()
+            .Select(v => VersionManager.DetectLoader(VersionLoader.Load(v.Id)).Name == "vanilla"
+                ? v.Id
+                : VersionLoader.Load(v.Id).InheritsFrom ?? v.Id)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Distinct()
+            .OrderByDescending(v => v, Comparer<string>.Create(CompareVersion));
+
+        foreach (var v in installed) ResourceGameVersionCombo.Items.Add(v);
+
+        ResourceGameVersionCombo.SelectedIndex = 0;
+    }
+
+    /// <summary>粗糙的版本比较，够用于排序下拉项。</summary>
+    private static int CompareVersion(string? a, string? b)
+    {
+        static (int, int, int) Parse(string? s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return (0, 0, 0);
+            var parts = s.Split('.');
+            return (Get(parts, 0), Get(parts, 1), Get(parts, 2));
+
+            static int Get(string[] p, int i) =>
+                i < p.Length && int.TryParse(p[i], out var n) ? n : 0;
+        }
+
+        var (a1, a2, a3) = Parse(a);
+        var (b1, b2, b3) = Parse(b);
+
+        var byMajor = a1.CompareTo(b1);
+        if (byMajor != 0) return byMajor;
+        var byMinor = a2.CompareTo(b2);
+        return byMinor != 0 ? byMinor : a3.CompareTo(b3);
+    }
+
+    private void ResourceFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loaded) _ = SearchResourcesAsync();
+    }
 
     private void OpenResourceDetail(ResourceCard card)
     {
@@ -1019,6 +1128,7 @@ public sealed partial class DownloadPage : Page
     /// <summary>上一次搜索使用的关键词与条件，供翻页时复用。</summary>
     private string _resourceQuery = string.Empty;
     private string? _resourceGameVersion;
+    private string? _resourceLoader;
     private ResourceType _resourceType;
 
     /// <summary>
@@ -1042,19 +1152,36 @@ public sealed partial class DownloadPage : Page
 
     private async Task SearchResourcesAsync()
     {
-        if (_busy || !_loaded) return;
+        // 注意：这里不能用 _busy 做拦截。
+        // _busy 表示「当前有下载/安装在进行」，而切换资源分类与下载互不冲突；
+        // 之前带上它会导致「下载资源后切到其它资源页，列表不刷新」。
+        // 真正的防重入靠 _searchSeq 序号：新的搜索会让旧请求的结果被丢弃。
+        if (!_loaded) return;
         if (ResourceSearchBox is null || ResourceList is null) return;
 
         var query = ResourceSearchBox.Text?.Trim() ?? string.Empty;
 
-        // 列表页不做版本筛选，统一在二级页面里挑具体的游戏版本
-        string? gameVersion = null;
-
+        // 列表页的版本 / 加载器筛选
         _resourceQuery = query;
-        _resourceGameVersion = gameVersion;
+        _resourceGameVersion = SelectedGameVersion();
+        _resourceLoader = SelectedLoader();
         _resourceType = CurrentResourceType();
 
         await LoadResourcePageAsync(1, ++_searchSeq);
+    }
+
+    /// <summary>当前选中的游戏版本筛选，未选返回 null。</summary>
+    private string? SelectedGameVersion()
+    {
+        var item = ResourceGameVersionCombo?.SelectedItem as string;
+        return string.IsNullOrWhiteSpace(item) || item == "全部" ? null : item;
+    }
+
+    /// <summary>当前选中的加载器筛选，未选返回 null。</summary>
+    private string? SelectedLoader()
+    {
+        var item = ResourceLoaderCombo?.SelectedItem as string;
+        return string.IsNullOrWhiteSpace(item) || item == "全部" ? null : item;
     }
 
     /// <summary>
@@ -1184,7 +1311,7 @@ public sealed partial class DownloadPage : Page
             try
             {
                 modrinth = await ResourceService.SearchModrinthAsync(query, type, gameVersion,
-                    limit: ResourcePageSize, offset: offset, ct: ct);
+                    _resourceLoader, limit: ResourcePageSize, offset: offset, ct: ct);
             }
             catch (Exception ex)
             {
@@ -1198,7 +1325,7 @@ public sealed partial class DownloadPage : Page
             try
             {
                 curseforge = await ResourceService.SearchCurseForgeAsync(query, type, gameVersion,
-                    limit: ResourcePageSize, offset: offset, ct: ct);
+                    _resourceLoader, limit: ResourcePageSize, offset: offset, ct: ct);
             }
             catch (Exception ex)
             {
@@ -1652,9 +1779,36 @@ public sealed partial class DownloadPage : Page
             return null;
         }
 
+        // 按资源类型挑出「装得进去」的版本：
+        // 模组 / 整合包要求对应加载器，资源包和光影原版即可。
+        // 之前把全部版本都列出来，用户很容易选到原版去装模组，装完游戏不认。
+        var type = _selectedResource?.Type ?? _resourceType;
+        var wanted = type switch
+        {
+            ResourceType.Mod or ResourceType.Modpack => _resourceLoader,
+            _ => null
+        };
+
+        var candidates = installed;
+        if (!string.IsNullOrWhiteSpace(wanted))
+        {
+            var matched = installed
+                .Where(id => VersionMatchesLoader(id, wanted))
+                .ToList();
+
+            if (matched.Count > 0) candidates = matched;
+            else
+            {
+                await ShowAsync("没有匹配的版本",
+                    $"没有找到使用 {wanted} 的版本。\n" +
+                    $"请先安装一个 {wanted} 版本，或在列表中把「加载器」改为全部。");
+                return null;
+            }
+        }
+
         var combo = new ComboBox
         {
-            ItemsSource = installed,
+            ItemsSource = candidates,
             SelectedIndex = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
@@ -1671,6 +1825,20 @@ public sealed partial class DownloadPage : Page
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
         return combo.SelectedItem as string;
+    }
+
+    /// <summary>判断某个已安装版本是否使用指定加载器。</summary>
+    private static bool VersionMatchesLoader(string versionId, string loader)
+    {
+        try
+        {
+            var (name, _) = VersionManager.DetectLoader(VersionLoader.Load(versionId));
+            return string.Equals(name, loader, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task InstallResourceAsync()
@@ -1786,10 +1954,13 @@ public sealed partial class DownloadPage : Page
             card.IsIndeterminate = task.IsIndeterminate;
         }
 
-        // 底部进度条与按钮状态跟随真实任务
+        // 底部进度条与按钮状态跟随真实任务。
+        // 注意这里不要动 _busy：它是「本页有安装流程正在执行」的标记，
+        // 由 BeginBusy / EndBusy 成对维护。之前在这里设 _busy = true 却从不复位，
+        // 一旦任务被取消，_busy 就永远是 true，之后点下载全被
+        // Install_Click 的 if (_busy) return 拦掉，表现为按钮变灰、点了没反应。
         if (task.State is DownloadState.Running or DownloadState.Paused)
         {
-            _busy = true;
             CancelButton.Visibility = Visibility.Visible;
             PauseButton.Visibility = Visibility.Visible;
             DownloadProgress.Visibility = Visibility.Visible;
@@ -1952,8 +2123,15 @@ public sealed partial class DownloadPage : Page
         CancelButton.Visibility = Visibility.Collapsed;
         PauseButton.Visibility = Visibility.Collapsed;
         DownloadProgress.Visibility = Visibility.Collapsed;
+
+        // 进度不确定态也要复位，否则下一次下载会沿用上一次的滚动条状态
+        DownloadProgress.IsIndeterminate = false;
+
         _cts?.Dispose();
         _cts = null;
+
+        // 任务列表可能还有别的任务在跑，按真实状态同步按钮
+        RefreshTasks();
     }
 
     private IProgress<(string step, double ratio)> MakeProgress() =>
@@ -2035,6 +2213,8 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
+
 
 
 

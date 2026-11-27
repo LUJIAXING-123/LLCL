@@ -357,13 +357,16 @@ public static class ResourceService
     /// </para>
     /// </summary>
     public static async Task<List<ResourceHit>> SearchCurseForgeAsync(string query, ResourceType type,
-        string? gameVersion = null, int limit = 20, int offset = 0, CancellationToken ct = default)
+        string? gameVersion = null, string? loader = null, int limit = 20, int offset = 0,
+        CancellationToken ct = default)
     {
         var url = $"{CurseForgeMirror}/mods/search?gameId=432&classId={TypeToClassId(type)}" +
                   $"&searchFilter={Uri.EscapeDataString(query)}&pageSize={limit}" +
                   $"&index={offset}&sortField=2&sortOrder=desc";
         if (!string.IsNullOrEmpty(gameVersion))
             url += $"&gameVersion={Uri.EscapeDataString(gameVersion)}";
+        if (!string.IsNullOrEmpty(loader) && LoaderToCurseForgeId(loader) is > 0 and var loaderId)
+            url += $"&modLoaderType={loaderId}";
 
         var json = await GetJsonAsync(url, ct).ConfigureAwait(false);
         if (json?["data"] is not JsonArray arr) return [];
@@ -388,8 +391,8 @@ public static class ResourceService
                     var gv = e["gameVersion"]?.GetValue<string>();
                     if (!string.IsNullOrEmpty(gv)) versions.Add(gv);
 
-                    var loader = e["modLoader"]?.GetValue<int>() ?? 0;
-                    var name = loader switch
+                    var cfLoaderId = e["modLoader"]?.GetValue<int>() ?? 0;
+                    var name = cfLoaderId switch
                     {
                         1 => "forge",
                         4 => "fabric",
@@ -581,4 +584,5 @@ public static class ResourceService
         return await GetJsonAsync(fallback, ct).ConfigureAwait(false);
     }
 }
+
 

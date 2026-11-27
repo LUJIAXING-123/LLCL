@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          dotnet-quality: 'preview'
+
+      - name: 还原
+        run: dotnet restore src\LLCL.App\LLCL.App.csproj -p:Platform=x64
+
+      # 只验证编译，不打包：MSI 需要 WiX 且耗时较长，由人工触发
+      - name: 编译（Release）
+        run: dotnet build src\LLCL.App\LLCL.App.csproj -c Release -p:Platform=x64 --no-restore
+
+      - name: 单元测试
+        run: dotnet test tests\LLCL.Core.Tests\LLCL.Core.Tests.csproj -c Release -p:Platform=x64 --logger "console;verbosity=normal"
+
+      # 打包成可下载的调试产物，方便排查 CI 环境下的构建差异
+      - name: 上传构建产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llcl-build
+          path: |
+            src/LLCL.App/bin/x64/Release/**/*.exe
+            src/LLCL.App/bin/x64/Release/**/*.dll
+          if-no-files-found: ignore
+          retention-days: 7

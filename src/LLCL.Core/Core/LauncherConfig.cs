@@ -198,6 +198,10 @@ public sealed class LauncherConfig
     public bool EnableIPv6 { get; set; } = true;
     public bool AutoPunchSymmetricNat { get; set; } = true;
     public bool AutoUpdateEasyTier { get; set; } = true;
+
+    /// <summary>启动时自动检查启动器更新。</summary>
+    public bool AutoCheckUpdate { get; set; } = true;
+
     public string EasyTierVersion { get; set; } = string.Empty; // 空 = 自动（最新已下载）
     /// <summary>EasyTier 网络名 / 密钥前缀，用于区分房间。</summary>
     public string LobbyNetworkPrefix { get; set; } = "LLCLRoom";

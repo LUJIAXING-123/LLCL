@@ -41,6 +41,27 @@ public static class AppServices
                 Logger.Error(ex, "联机内核初始化失败");
             }
         });
+
+        // 启动时检查启动器更新（后台，不打扰首屏）
+        if (LauncherConfig.Current.AutoCheckUpdate)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // 稍等一会再查，避免和内核下载抢带宽
+                    await Task.Delay(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+
+                    var result = await LLCL.Core.Update.UpdateService.CheckAsync().ConfigureAwait(false);
+                    if (result.HasUpdate)
+                        Logger.Info($"发现新版本 {result.LatestTag}（当前 {LauncherInfo.Version}）");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Debug($"自动检查更新失败: {ex.Message}");
+                }
+            });
+        }
     }
 }
 

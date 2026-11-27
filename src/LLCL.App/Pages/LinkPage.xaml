@@ -178,13 +178,26 @@
                         <StackPanel Spacing="12">
                             <TextBlock Text="创建房间" FontSize="16" FontWeight="SemiBold" />
                             <TextBlock Style="{StaticResource SubHeaderTextStyle}" TextWrapping="Wrap"
-                                       Text="先在 Minecraft 里「对局域网开放」，再点下面的按钮。端口会自动识别。" />
+                                       Text="先在 Minecraft 里「对局域网开放」。选好下方检测到的世界再创建。" />
 
-                            <TextBox x:Name="HostNameBox" Header="你的昵称"
-                                     PlaceholderText="留空则使用离线用户名" />
+                            <!-- 多人游戏下拉框与昵称同一行 -->
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="WorldComboBox" Header="局域网世界"
+                                          HorizontalAlignment="Stretch"
+                                          SelectionChanged="WorldComboBox_SelectionChanged" />
+                                <TextBox Grid.Column="1" x:Name="HostNameBox" Header="你的昵称"
+                                         PlaceholderText="留空则使用离线用户名" />
+                            </Grid>
 
-                            <Button Content="创建房间" HorizontalAlignment="Stretch"
-                                    Style="{StaticResource AccentButtonStyle}" Click="Create_Click" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="刷新列表" Click="Scan_Click" />
+                                <Button Content="创建房间"
+                                        Style="{StaticResource AccentButtonStyle}" Click="Create_Click" />
+                            </StackPanel>
 
                             <TextBlock x:Name="PortHintText" FontSize="12"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"

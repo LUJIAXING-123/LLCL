@@ -552,10 +552,151 @@ public sealed partial class SettingsPage : Page
             }
         };
         panel.Children.Add(openLogs);
+
+        // ---- 更新与诊断 ----
+        panel.Children.Add(Header("更新与诊断"));
+
+        panel.Children.Add(CreateToggle("启动时自动检查更新", LauncherConfig.Current.AutoCheckUpdate,
+            v => LauncherConfig.Current.AutoCheckUpdate = v));
+
+        var checkUpdate = new Button
+        {
+            Content = "检查更新",
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        checkUpdate.Click += async (_, _) => await CheckUpdateAsync(checkUpdate);
+        panel.Children.Add(checkUpdate);
+
+        var exportDiag = new Button
+        {
+            Content = "导出日志与诊断信息",
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        exportDiag.Click += async (_, _) => await ExportDiagnosticsAsync(exportDiag);
+        panel.Children.Add(exportDiag);
+
+        panel.Children.Add(Hint(
+            "诊断包包含最近三天的日志、启动器配置与版本清单。" +
+            "其中访问令牌等敏感字段会自动替换成 ***，可以放心发给他人排查问题。"));
+    }
+
+    /// <summary>检查更新。有新版本时给出下载入口，而不是静默替换。</summary>
+/// <summary>简单消息对话框。</summary>
+    private async Task ShowAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            CloseButtonText = "确定",
+            XamlRoot = XamlRoot
+        };
+
+        await dialog.ShowAsync();
+    }
+
+    private async Task CheckUpdateAsync(Button button)
+    {
+        button.IsEnabled = false;
+
+        try
+        {
+            var result = await LLCL.Core.Update.UpdateService.CheckAsync();
+
+            if (result.Error is not null)
+            {
+                await ShowAsync("检查更新失败", result.Error);
+                return;
+            }
+
+            if (!result.HasUpdate)
+            {
+                await ShowAsync("已是最新版本", $"当前版本 {LauncherInfo.Version} 已经是最新的。");
+                return;
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = $"发现新版本 {result.LatestTag}",
+                Content = new TextBlock
+                {
+                    Text = $"当前版本：{LauncherInfo.Version}\n" +
+                           $"最新版本：{result.LatestTag}\n\n是否打开下载页面？",
+                    TextWrapping = TextWrapping.Wrap
+                },
+                PrimaryButtonText = "打开下载页",
+                CloseButtonText = "稍后",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot
+            };
+
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+            if (!string.IsNullOrWhiteSpace(result.PageUrl))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = result.PageUrl,
+                    UseShellExecute = true
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "检查更新失败");
+            await ShowAsync("检查更新失败", LLCL.Core.Link.FriendlyError.ToText(ex));
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private async Task ExportDiagnosticsAsync(Button button)
+    {
+        button.IsEnabled = false;
+        button.Content = "正在导出…";
+
+        try
+        {
+            var path = await Task.Run(() => LLCL.Core.Diagnostics.DiagnosticsExporter.Export());
+
+            var dialog = new ContentDialog
+            {
+                Title = "导出完成",
+                Content = new TextBlock
+                {
+                    Text = $"诊断包已保存到：\n{path}\n\n是否打开所在文件夹？",
+                    TextWrapping = TextWrapping.Wrap
+                },
+                PrimaryButtonText = "打开文件夹",
+                CloseButtonText = "关闭",
+                XamlRoot = XamlRoot
+            };
+
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.GetDirectoryName(path)!,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "导出诊断包失败");
+            await ShowAsync("导出失败", LLCL.Core.Link.FriendlyError.ToText(ex));
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            button.Content = "导出日志与诊断信息";
+        }
     }
 
     #endregion
 }
+
 
 
 

@@ -235,9 +235,21 @@ public static class DownloadQueue
             task.Runner = work(downloader, linked.Token);
             await task.Runner.ConfigureAwait(false);
 
-            task.State = DownloadState.Completed;
-            task.Ratio = 1;
-            task.SpeedBytesPerSecond = 0;
+            // 只有没被取消才算完成。
+            // 用户点取消时，内部工作可能恰好已经执行完毕，
+            // 若这里无条件写 Completed，界面会显示「已完成」而不是「已取消」，
+            // 用户会以为取消没生效。
+            if (linked.IsCancellationRequested || task.State == DownloadState.Canceled)
+            {
+                task.State = DownloadState.Canceled;
+                task.SpeedBytesPerSecond = 0;
+            }
+            else
+            {
+                task.State = DownloadState.Completed;
+                task.Ratio = 1;
+                task.SpeedBytesPerSecond = 0;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -258,6 +270,12 @@ public static class DownloadQueue
         finally
         {
             syncing = false;
+
+            // 被取消的任务不要再报「已完成」：上面的 try 分支可能已经走过，
+            // 这里再兜一次，确保终态一定是 Canceled。
+            if (task.Cts?.IsCancellationRequested == true && task.State == DownloadState.Completed)
+                task.State = DownloadState.Canceled;
+
             task.Cts?.Dispose();
             task.Cts = null;
 

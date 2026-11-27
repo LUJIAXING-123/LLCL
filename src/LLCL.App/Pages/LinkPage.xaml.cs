@@ -87,18 +87,26 @@ public sealed partial class LinkPage : Page
     {
         Dispatch(() =>
         {
-            // 自己和房主都不进成员列表：
-            // 自己出现在里面很怪，房主已经在上面的状态卡里单独展示。
+            // 全员都进列表（含自己和房主），只做标注区分。
+            // 之前把这两类过滤掉了，结果房间里只有别人时列表看着像「自己消失了」，
+            // 用户也无法确认自己到底在不在房间里。
             var selfIp = Link.Status.LocalVirtualIp;
 
             var wanted = peers
-                .Where(p => !p.IsHost)
-                .Where(p => string.IsNullOrWhiteSpace(selfIp) ||
-                            !string.Equals(p.Ipv4, selfIp, StringComparison.OrdinalIgnoreCase))
-                .Select(p => new PeerItem
+                .Select(p =>
                 {
-                    Name = p.DisplayName,
-                    Info = $"{p.Ping}ms"
+                    var isSelf = !string.IsNullOrWhiteSpace(selfIp) &&
+                                 string.Equals(p.Ipv4, selfIp, StringComparison.OrdinalIgnoreCase);
+
+                    var role = isSelf ? "我" : p.IsHost ? "房主" : "成员";
+                    var ping = p.Ping == "-" ? "—" : p.Ping;
+                    var name = isSelf ? $"{role} · {p.DisplayName}" : $"{role} · {p.DisplayName}";
+
+                    return new PeerItem
+                    {
+                        Name = name,
+                        Info = string.IsNullOrWhiteSpace(p.Ipv4) ? ping : $"{p.Ipv4} · {ping}"
+                    };
                 })
                 .ToList();
 
@@ -217,9 +225,19 @@ public sealed partial class LinkPage : Page
             _lan.Clear();
             _worlds = await Link.ScanLanAsync(TimeSpan.FromSeconds(6));
 
-            PortHintText.Text = _worlds.Count > 0
-                ? $"已发现 {_worlds.Count} 个局域网世界，可直接创建房间。"
-                : "未发现局域网世界。请先在 Minecraft 里「对局域网开放」，再回到这里创建房间。";
+            WorldComboBox.Items.Clear();
+            foreach (var world in _worlds)
+                WorldComboBox.Items.Add(world.Display);
+
+            if (_worlds.Count > 0)
+            {
+                WorldComboBox.SelectedIndex = 0;
+                PortHintText.Text = $"已发现 {_worlds.Count} 个局域网世界，可直接创建房间。";
+            }
+            else
+            {
+                PortHintText.Text = "未发现局域网世界。请先在 Minecraft 里「对局域网开放」，再点「刷新列表」。";
+            }
         }
         catch (Exception ex)
         {
@@ -231,34 +249,56 @@ public sealed partial class LinkPage : Page
         }
     }
 
+    private void Scan_Click(object sender, RoutedEventArgs e) => _ = ScanAsync();
+
+    /// <summary>选择下拉框里的世界时就把它记下来，创建房间时直接用。</summary>
+    private void WorldComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (WorldComboBox.SelectedIndex < 0 || WorldComboBox.SelectedIndex >= _worlds.Count) return;
+
+        var world = _worlds[WorldComboBox.SelectedIndex];
+        PortHintText.Text = $"已选择 {world.Display}（端口 {world.Port}）";
+    }
+
     private async void Create_Click(object sender, RoutedEventArgs e)
     {
-        // 端口不再让用户手填：先重新扫描，取当前真正开放的那个世界。
-        // 每次「对局域网开放」游戏都会换端口，让用户自己抄反而更容易出错。
-        Dispatch(() => BusyRing.IsActive = true);
-        try
+        // 下拉框里选过世界就用选中的；没选过或列表为空时再扫描一次。
+        int port;
+
+        if (WorldComboBox.SelectedIndex >= 0 && WorldComboBox.SelectedIndex < _worlds.Count)
         {
-            _worlds = await Link.ScanLanAsync(TimeSpan.FromSeconds(6));
+            port = _worlds[WorldComboBox.SelectedIndex].Port;
         }
-        catch (Exception ex)
+        else
         {
+            Dispatch(() => BusyRing.IsActive = true);
+            try
+            {
+                _worlds = await Link.ScanLanAsync(TimeSpan.FromSeconds(6));
+            }
+            catch (Exception ex)
+            {
+                Dispatch(() => BusyRing.IsActive = false);
+                ShowStatus(FriendlyError.ToText(ex), InfoBarSeverity.Error);
+                return;
+            }
             Dispatch(() => BusyRing.IsActive = false);
-            ShowStatus(FriendlyError.ToText(ex), InfoBarSeverity.Error);
-            return;
-        }
-        Dispatch(() => BusyRing.IsActive = false);
 
-        if (_worlds.Count == 0)
-        {
-            ShowStatus(
-                "没有检测到已开放的局域网世界。\n" +
-                "请先在游戏里 ESC →「对局域网开放」，看到聊天栏提示端口后，再回来点创建房间。",
-                InfoBarSeverity.Warning);
-            return;
-        }
+            if (_worlds.Count == 0)
+            {
+                ShowStatus(
+                    "没有检测到已开放的局域网世界。\n" +
+                    "请先在游戏里 ESC →「对局域网开放」，看到聊天栏提示端口后，再回来点「刷新列表」。",
+                    InfoBarSeverity.Warning);
+                return;
+            }
 
-        // 多个世界时取第一个
-        var port = _worlds[0].Port;
+            WorldComboBox.Items.Clear();
+            foreach (var world in _worlds) WorldComboBox.Items.Add(world.Display);
+            WorldComboBox.SelectedIndex = 0;
+
+            port = _worlds[0].Port;
+        }
 
         Dispatch(() => BusyRing.IsActive = true);
         var isMinecraft = await MinecraftPing.PingAsync(port, TimeSpan.FromSeconds(4), default);

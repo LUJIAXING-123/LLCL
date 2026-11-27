@@ -83,6 +83,7 @@
                         <RadioButton x:Name="RadioRelease" Content="正式版" GroupName="Type" Checked="Type_Changed" />
                         <RadioButton x:Name="RadioSnapshot" Content="快照" GroupName="Type" Checked="Type_Changed" />
                         <RadioButton x:Name="RadioOld" Content="远古版本" GroupName="Type" Checked="Type_Changed" />
+                        <RadioButton x:Name="RadioApril" Content="愚人节" GroupName="Type" Checked="Type_Changed" />
                         <RadioButton x:Name="RadioAll" Content="全部" GroupName="Type" Checked="Type_Changed" />
                     </StackPanel>
 
@@ -174,12 +175,28 @@
                     <Grid Grid.Row="1" RowSpacing="10">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
+
                         <AutoSuggestBox x:Name="ResourceSearchBox" PlaceholderText="搜索名称或描述（同时查询 Modrinth 与 CurseForge）"
                                         QuerySubmitted="ResourceSearch_Submitted" />
-                        <ListView Grid.Row="1" x:Name="ResourceList" SelectionMode="Single"
+
+                        <!-- 筛选行：与 PCL 一致，列表页就能筛版本与加载器 -->
+                        <Grid Grid.Row="1" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="ResourceGameVersionCombo" Header="游戏版本" Width="150"
+                                      SelectionChanged="ResourceFilter_Changed" />
+                            <ComboBox Grid.Column="1" x:Name="ResourceLoaderCombo" Header="加载器" Width="130"
+                                      SelectionChanged="ResourceFilter_Changed" />
+                        </Grid>
+
+                        <ListView Grid.Row="2" x:Name="ResourceList" SelectionMode="Single"
                                   SelectionChanged="ResourceList_SelectionChanged" IsItemClickEnabled="True"
                                   ItemClick="ResourceList_ItemClick">
                             <ListView.ItemTemplate>
@@ -221,7 +238,7 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
-                        <Grid Grid.Row="2" Margin="0,8,0,0" ColumnSpacing="8">
+                        <Grid Grid.Row="3" Margin="0,8,0,0" ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
@@ -418,5 +435,6 @@
         </Border>
     </Grid>
 </Page>
+
 
 
