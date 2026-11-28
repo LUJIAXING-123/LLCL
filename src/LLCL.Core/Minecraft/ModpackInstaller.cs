@@ -162,8 +162,22 @@ public static class ModpackInstaller
             if (info.Loader is { } kind && !string.IsNullOrWhiteSpace(info.LoaderVersion))
             {
                 progress?.Report(($"正在安装 {kind} {info.LoaderVersion}", 0.75));
+
+                // 必须把进度透传下去。
+                // 之前这里传的是 null，加载器安装期间没有任何回调，
+                // 界面就一直停在 75% 不动，也不会切到滚动条，
+                // 看起来就像卡死——和直接装加载器时的表现完全不同。
+                // 这里把 0~1 的子进度映射到 0.75~0.92 这一段，
+                // 负比例（无可量化进度）保持为负，让上层切成滚动条。
+                var loaderProgress = progress is null
+                    ? null
+                    : new Progress<(string step, double ratio)>(p =>
+                        progress.Report(p.ratio < 0
+                            ? (p.step, -1)
+                            : (p.step, 0.75 + p.ratio * 0.17)));
+
                 launchSourceId = await LoaderInstaller.InstallAsync(kind, info.MinecraftVersion,
-                    info.LoaderVersion, null, ct).ConfigureAwait(false);
+                    info.LoaderVersion, loaderProgress, ct).ConfigureAwait(false);
             }
 
             // ---------- 4. 为实例生成自己的版本文件 ----------

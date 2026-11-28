@@ -2112,7 +2112,7 @@ public sealed partial class DownloadPage : Page
             card.IsIndeterminate = task.IsIndeterminate;
         }
 
-        // 底部进度条与按钮状态跟随真实任务。
+        // 按钮状态跟随真实任务；进度本身只在「下载任务」页展示。
         // 注意这里不要动 _busy：它是「本页有安装流程正在执行」的标记，
         // 由 BeginBusy / EndBusy 成对维护。之前在这里设 _busy = true 却从不复位，
         // 一旦任务被取消，_busy 就永远是 true，之后点下载全被
@@ -2121,10 +2121,8 @@ public sealed partial class DownloadPage : Page
         {
             CancelButton.Visibility = Visibility.Visible;
             PauseButton.Visibility = Visibility.Visible;
-            DownloadProgress.Visibility = Visibility.Visible;
-            DownloadProgress.Value = Math.Clamp(task.Ratio, 0, 1);
             PauseButton.Content = task.State == DownloadState.Paused ? "继续" : "暂停";
-            ProgressText.Text = task.ProgressText;
+            ProgressText.Text = task.ProgressText + "（进度见「下载任务」页）";
         }
     });
 
@@ -2190,8 +2188,6 @@ public sealed partial class DownloadPage : Page
         _busy = true;
         CancelButton.Visibility = Visibility.Visible;
         PauseButton.Visibility = Visibility.Visible;
-        DownloadProgress.Visibility = Visibility.Visible;
-        DownloadProgress.Value = Math.Clamp(active.Ratio, 0, 1);
 
         PauseButton.Content = active.State == DownloadState.Paused ? "继续" : "暂停";
         ProgressText.Text = active.ProgressText;
@@ -2260,8 +2256,6 @@ public sealed partial class DownloadPage : Page
         CancelButton.Visibility = Visibility.Visible;
         PauseButton.Visibility = Visibility.Visible;
         PauseButton.Content = "暂停";
-        DownloadProgress.Visibility = Visibility.Visible;
-        DownloadProgress.Value = 0;
         _cts = new CancellationTokenSource();
 
         // 注意：这里不能立刻切到「下载任务」页。
@@ -2280,10 +2274,6 @@ public sealed partial class DownloadPage : Page
         InstallButton.IsEnabled = true;
         CancelButton.Visibility = Visibility.Collapsed;
         PauseButton.Visibility = Visibility.Collapsed;
-        DownloadProgress.Visibility = Visibility.Collapsed;
-
-        // 进度不确定态也要复位，否则下一次下载会沿用上一次的滚动条状态
-        DownloadProgress.IsIndeterminate = false;
 
         _cts?.Dispose();
         _cts = null;
@@ -2295,13 +2285,10 @@ public sealed partial class DownloadPage : Page
     private IProgress<(string step, double ratio)> MakeProgress() =>
         new Progress<(string step, double ratio)>(p =>
         {
-            // 约定：ratio < 0 表示「这一步没有可量化的进度」，
-            // 例如运行 Forge 安装器要跑几十秒到几分钟，期间进度不会推进。
-            // 这种阶段切换成滚动条，并同步到任务卡，避免看起来像卡死。
+            // 页面底部不再有进度条，进度只显示在「下载任务」页。
+            // 这里只负责两件事：更新提示文字，以及把「无量化进度」状态同步给任务卡。
+            // 约定：ratio < 0 表示该阶段没有可量化的进度（例如运行 Forge 安装器）。
             var indeterminate = p.ratio < 0;
-
-            DownloadProgress.IsIndeterminate = indeterminate;
-            if (!indeterminate) DownloadProgress.Value = Math.Clamp(p.ratio, 0, 1);
 
             ProgressText.Text = p.step;
 

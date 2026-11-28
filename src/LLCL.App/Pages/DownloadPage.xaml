@@ -498,8 +498,11 @@
                         <Button x:Name="OpenFolderButton" Content="打开目录" Click="OpenFolder_Click" />
                     </StackPanel>
                 </Grid>
-                <ProgressBar x:Name="DownloadProgress" Value="0" Maximum="1" Height="4"
-                             Visibility="Collapsed" />
+                <!--
+                  底部只保留提示文字与操作按钮。
+                  进度统一由「下载任务」页展示：这里有下载在跑时切过去就能看到进度条，
+                  两处同时显示同一份进度只会让状态更难对齐。
+                -->
                 <TextBlock x:Name="ProgressText" FontSize="12" TextWrapping="Wrap"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
