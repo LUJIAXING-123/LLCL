@@ -48,10 +48,10 @@ public sealed partial class DownloadPage : Page
 
         InitResourceFilters();
 
-        // 默认选中项：原版页看正式版，加载器页默认 Forge + 正式版。
+        // 默认选中项：原版页看正式版，加载器页默认 Fabric + 正式版。
         // 放在代码里设置，避免 XAML 里每个 RadioButton 都要写一遍 IsChecked。
         if (RadioRelease.IsChecked != true) RadioRelease.IsChecked = true;
-        if (LoaderForge.IsChecked != true) LoaderForge.IsChecked = true;
+        if (LoaderFabric.IsChecked != true) LoaderFabric.IsChecked = true;
         if (LoaderTypeRelease.IsChecked != true) LoaderTypeRelease.IsChecked = true;
 
         DownloadQueue.Changed += OnQueueChanged;
@@ -443,6 +443,13 @@ public sealed partial class DownloadPage : Page
 
     #region 加载器
 
+    /// <summary>
+    /// 加载器版本查询的请求序号。切换加载器类型或游戏版本都会自增，
+    /// 迟到的旧响应据此丢弃——否则先发起的 Fabric 查询晚回来，
+    /// 会把已经显示出来的 Forge 列表覆盖成 Fabric 的版本。
+    /// </summary>
+    private int _loaderSeq;
+
     private async Task LoadLoaderVersionsAsync()
     {
         var mc = SelectedMcVersion();
@@ -451,34 +458,65 @@ public sealed partial class DownloadPage : Page
         if (string.IsNullOrEmpty(mc)) return;
 
         var kind = CurrentLoaderKind();
+        var seq = ++_loaderSeq;
 
         // 已有缓存则立即使用，切换加载器标签时无需重新等网络
         if (_loaderCache.TryGetValue((kind, mc), out var cached))
         {
-            ApplyLoaderVersions(cached, mc);
+            ApplyLoaderVersions(cached, mc, kind, mc);
             return;
         }
 
         LoaderVersionList.ItemsSource = null;
-        LoaderSummary.Text = "正在查询加载器版本…";
+        LoaderSummary.Text = $"正在查询 {CurrentLoaderName()} {mc} 的版本…";
         UpdateInstallButtonState();
 
-        try
+        // 首次请求失败很常见（镜像偶发 5xx），重试一次再报错。
+        Exception? last = null;
+
+        for (var attempt = 1; attempt <= 2; attempt++)
         {
-            var versions = await LoaderInstaller.GetVersionsAsync(kind, mc);
-            _loaderCache[(kind, mc)] = versions;
-            ApplyLoaderVersions(versions, mc);
+            try
+            {
+                var versions = await LoaderInstaller.GetVersionsAsync(kind, mc);
+
+                // 期间用户切了加载器或游戏版本，这次结果作废
+                if (seq != _loaderSeq) return;
+
+                if (versions.Count > 0 || attempt == 2)
+                {
+                    _loaderCache[(kind, mc)] = versions;
+                    ApplyLoaderVersions(versions, mc, kind, mc);
+                    return;
+                }
+
+                Logger.Info($"{CurrentLoaderName()} {mc} 返回空列表，重试一次");
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                Logger.Warn($"查询加载器版本失败（第 {attempt} 次）: {ex.Message}");
+            }
+
+            if (seq != _loaderSeq) return;
         }
-        catch (Exception ex)
-        {
-            LoaderSummary.Text = "查询失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
-            Logger.Error(ex, "查询加载器版本失败");
-        }
+
+        if (seq != _loaderSeq) return;
+
+        LoaderSummary.Text = "查询失败：" + LLCL.Core.Link.FriendlyError.ToText(last!);
+        Logger.Error(last!, "查询加载器版本失败");
+        UpdateInstallButtonState();
     }
 
     /// <summary>把查询结果填入右列列表并自动选中最新版本。</summary>
-    private void ApplyLoaderVersions(List<LoaderVersionInfo> versions, string mc)
+    private void ApplyLoaderVersions(List<LoaderVersionInfo> versions, string mc,
+        LoaderInstaller.Kind kind, string kindMc)
     {
+        // 双保险：即使被别处调用，也确认结果与当前选择一致
+        if (kind != CurrentLoaderKind() ||
+            !string.Equals(kindMc, SelectedMcVersion(), StringComparison.OrdinalIgnoreCase))
+            return;
+
         var items = versions
             .Take(80)
             .Select((v, index) => new LoaderVersionItem
@@ -2080,13 +2118,6 @@ public sealed partial class DownloadPage : Page
 
     private void OnQueueProgress(DownloadTask task) => Dispatch(() =>
     {
-        // 首个任务真正进入队列后再切到「下载任务」页
-        if (_pendingSwitchToTasks)
-        {
-            _pendingSwitchToTasks = false;
-            SelectSection("tasks");
-        }
-
         var card = _tasks.FirstOrDefault(t => t.Id == task.Id);
 
         var running = task.State is DownloadState.Running or DownloadState.Paused or DownloadState.Idle;
@@ -2295,15 +2326,12 @@ public sealed partial class DownloadPage : Page
         PauseButton.Content = "暂停";
         _cts = new CancellationTokenSource();
 
-        // 注意：这里不能立刻切到「下载任务」页。
-        // SelectSection 会触发 ApplySection → RefreshTasks → SyncActiveProgress，
-        // 而此时 RunAsync 尚未入队，早期版本会因此在 EndBusy 中把 _cts 置空。
-        // 切换动作改由 OnQueueProgress 在首个任务真正入队后执行。
-        _pendingSwitchToTasks = true;
+        // 点击下载后立刻切到「下载任务」页，用户马上能看到进度。
+        // 之前是靠进度回调里延迟切换，但整合包安装前半段没有下载器、
+        // 进度回调不一定会及时触发，看起来就像点了没反应。
+        // 现在 SyncActiveProgress 不再改 _busy / _cts，切换是安全的。
+        if (_section != "tasks") SelectSection("tasks");
     }
-
-    /// <summary>首个任务入队后自动切到「下载任务」页（只切一次）。</summary>
-    private bool _pendingSwitchToTasks;
 
     private void EndBusy()
     {

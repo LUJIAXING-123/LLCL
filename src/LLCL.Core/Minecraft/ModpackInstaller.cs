@@ -152,6 +152,11 @@ public static class ModpackInstaller
         // 所以失败时把刚建好的实例目录删掉，让用户可以干净地重试。
         try
         {
+            // 原版在本次安装前是否已存在。
+            // 只有本次新下载的那个才在最后清理，用户原本就装好的原版不能动。
+            var vanillaExisted = Directory.Exists(
+                Path.Combine(versionsRoot, info.MinecraftVersion));
+
             progress?.Report(("正在安装游戏本体", 0.55));
             await VanillaInstaller.InstallAsync(info.MinecraftVersion, versionsRoot, null, ct)
                 .ConfigureAwait(false);
@@ -193,11 +198,14 @@ public static class ModpackInstaller
 
             // ---------- 4.5 清掉中间产物 ----------
             // 安装过程会先后产生「原版」「加载器」「实例」三个版本目录。
-            // 实例已经是自包含的（自己的 json + jar），中间的加载器目录留着只会
-            // 让版本列表里多出一个跟整合包无关的条目，用户也分不清该启动哪个。
-            // 原版目录要保留：实例 json 里的 inheritsFrom 仍指向它。
+            // 实例已经合并了父版本内容、复制了 jar，是自包含的，
+            // 中间那两个留着只会让版本列表里多出跟整合包无关的条目。
             if (createdLoaderId is not null)
                 DeleteIntermediateLoaderVersion(createdLoaderId, instanceId, versionsRoot);
+
+            // 只清理本次安装新下载的原版；用户原本就有的保留
+            if (!vanillaExisted)
+                DeleteIntermediateVanillaVersion(info.MinecraftVersion, instanceId, versionsRoot);
         }
         catch (OperationCanceledException)
         {
@@ -267,11 +275,23 @@ public static class ModpackInstaller
             var instanceDir = Path.Combine(versionsRoot, instanceId);
             Directory.CreateDirectory(instanceDir);
 
-            // 复制 JSON 并把 id 改成实例 ID
+            // 复制 JSON 并把 id 改成实例 ID。
+            // 关键一步：把父版本（原版）的内容合并进来并去掉 inheritsFrom，
+            // 让实例完全自包含。否则实例启动时要依赖原版目录，
+            // 那个目录既不能删（删了实例就坏），又会一直占着版本列表，
+            // 用户看到的就像「装完整合包还多出一个原版」。
             var json = JsonNode.Parse(File.ReadAllText(sourceJson));
             if (json is JsonObject obj)
             {
                 obj["id"] = instanceId;
+
+                var parentId = obj["inheritsFrom"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(parentId))
+                {
+                    obj = MergeParentVersion(obj, parentId, versionsRoot);
+                    obj["id"] = instanceId;
+                    obj.Remove("inheritsFrom");
+                }
 
                 File.WriteAllText(
                     Path.Combine(instanceDir, instanceId + ".json"),
@@ -305,6 +325,148 @@ public static class ModpackInstaller
         catch (Exception ex)
         {
             Logger.Warn($"[整合包] 生成实例版本文件失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 把父版本的内容合并进子版本 JSON，返回新的对象。
+    /// 合并规则：父版本提供默认值，子版本已有的字段优先；
+    /// libraries 与 arguments 做追加（父在前），这样加载器注入的库与参数都会保留。
+    /// </summary>
+    private static JsonObject MergeParentVersion(JsonObject child, string parentId, string versionsRoot)
+    {
+        var parentPath = Path.Combine(versionsRoot, parentId, parentId + ".json");
+
+        if (!File.Exists(parentPath))
+        {
+            Logger.Warn($"[整合包] 找不到父版本 {parentId} 的 JSON，实例仍将依赖它");
+            return child;
+        }
+
+        var parent = JsonNode.Parse(File.ReadAllText(parentPath)) as JsonObject;
+        if (parent is null) return child;
+
+        var merged = (JsonObject)parent.DeepClone();
+
+        foreach (var kv in child)
+        {
+            var key = kv.Key;
+
+            switch (key)
+            {
+                // 追加型字段：父在前，子在后
+                case "libraries":
+                    if (merged[key] is JsonArray parentLibs && kv.Value is JsonArray childLibs)
+                    {
+                        foreach (var item in childLibs.ToList())
+                        {
+                            childLibs.Remove(item);
+                            parentLibs.Add(item);
+                        }
+
+                        continue;
+                    }
+
+                    break;
+
+                case "arguments":
+                    if (merged[key] is JsonObject parentArgs && kv.Value is JsonObject childArgs)
+                    {
+                        foreach (var group in childArgs)
+                        {
+                            if (parentArgs[group.Key] is JsonArray parentArr && group.Value is JsonArray childArr)
+                            {
+                                foreach (var item in childArr.ToList())
+                                {
+                                    childArr.Remove(item);
+                                    parentArr.Add(item);
+                                }
+                            }
+                            else
+                            {
+                                parentArgs[group.Key] = group.Value?.DeepClone();
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    break;
+            }
+
+            merged[key] = kv.Value?.DeepClone();
+        }
+
+        // 父版本里可能还有自己的 inheritsFrom（链式继承），继续向上合并
+        var grandParent = merged["inheritsFrom"]?.GetValue<string>();
+        if (!string.IsNullOrWhiteSpace(grandParent) &&
+            !string.Equals(grandParent, parentId, StringComparison.OrdinalIgnoreCase))
+        {
+            merged = MergeParentVersion(merged, grandParent, versionsRoot);
+        }
+
+        merged.Remove("inheritsFrom");
+        return merged;
+    }
+
+    /// <summary>
+    /// 删除整合包安装过程中生成的中间原版版本目录。
+    /// <para>
+    /// 实例 JSON 已经把原版内容合并进来并去掉了 inheritsFrom，不再依赖这个目录。
+    /// 但删除前仍会检查：只要还有别的版本 inheritsFrom 指向它，就保留。
+    /// 另外用户自己在用的同名原版也会被这个检查保护到——若没有其它版本依赖，
+    /// 说明这个原版本来就是为本次安装下载的，删掉是安全的。
+    /// </para>
+    /// </summary>
+    private static void DeleteIntermediateVanillaVersion(string mcVersion, string instanceId,
+        string versionsRoot)
+    {
+        DeleteVersionIfUnreferenced(mcVersion, instanceId, versionsRoot, "原版");
+    }
+
+    /// <summary>删除某个版本目录，前提是没有其它版本依赖它。</summary>
+    private static void DeleteVersionIfUnreferenced(string versionId, string instanceId,
+        string versionsRoot, string label)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(versionId)) return;
+            if (string.Equals(versionId, instanceId, StringComparison.OrdinalIgnoreCase)) return;
+
+            var dir = Path.Combine(versionsRoot, versionId);
+            if (!Directory.Exists(dir)) return;
+
+            foreach (var other in Directory.GetDirectories(versionsRoot))
+            {
+                var otherId = Path.GetFileName(other);
+                if (string.Equals(otherId, versionId, StringComparison.OrdinalIgnoreCase)) continue;
+
+                var jsonPath = Path.Combine(other, otherId + ".json");
+                if (!File.Exists(jsonPath)) continue;
+
+                try
+                {
+                    var json = JsonNode.Parse(File.ReadAllText(jsonPath));
+                    var parent = json?["inheritsFrom"]?.GetValue<string>();
+
+                    if (string.Equals(parent, versionId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Logger.Info($"[整合包] 保留中间{label}版本 {versionId}：{otherId} 依赖它");
+                        return;
+                    }
+                }
+                catch
+                {
+                    // 解析失败忽略
+                }
+            }
+
+            Directory.Delete(dir, true);
+            Logger.Info($"[整合包] 已清理中间{label}版本 {versionId}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[整合包] 清理中间{label}版本 {versionId} 失败: {ex.Message}");
         }
     }
 
