@@ -26,6 +26,19 @@ public sealed class EasyTierCore : IDisposable
     public bool IsRunning => _process is { HasExited: false };
     public event Action<string>? OnLog;
 
+    /// <summary>
+    /// 内核进程意外退出时触发（主动 Stop 不会触发）。
+    /// <para>
+    /// 之前打开了 EnableRaisingEvents 却从没订阅 Exited，
+    /// 内核挂掉后 IsRunning 变 false、成员列表变空，但状态仍显示「已连接」，
+    /// 用户只会觉得「莫名其妙掉线了」且永远不会自动恢复。
+    /// </para>
+    /// </summary>
+    public event Action<int>? ProcessExited;
+
+    /// <summary>主动停止时置位，用于区分「自己关的」和「意外退出」。</summary>
+    private volatile bool _stopping;
+
     public static string ArchName => RuntimeInformation.OSArchitecture switch
     {
         Architecture.Arm64 => "arm64",
@@ -363,6 +376,21 @@ public sealed class EasyTierCore : IDisposable
 
         _process.OutputDataReceived += (_, e) => { if (e.Data is not null) Capture(e.Data); };
         _process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Capture(e.Data); };
+
+        // 订阅退出事件：内核是整条联机链路的单点，它一退出
+        // 虚拟网卡、路由、端口转发全部消失。必须让上层知道。
+        _stopping = false;
+        _process.Exited += (_, _) =>
+        {
+            if (_stopping) return;
+
+            var code = -1;
+            try { code = _process?.ExitCode ?? -1; } catch { }
+
+            Logger.Warn($"EasyTier 内核意外退出（退出码 {code}）");
+            ProcessExited?.Invoke(code);
+        };
+
         _process.Start();
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
@@ -449,8 +477,10 @@ public sealed class EasyTierCore : IDisposable
         foreach (var node in await _GetPublicNodesAsync(ct).ConfigureAwait(false))
             nodes.Add(node);
 
-        // 官方地址已失效，但保留兜底以免未来恢复
-        foreach (var node in OfficialFallbackNodes) nodes.Add(node);
+        // 官方兜底节点不再加入。
+        // 它们的 DNS 记录早已失效，每轮重连都会在这些死节点上白等一遍，
+        // 既拖慢首次连通，也让「掉线后重连变慢」更明显。
+        // 若将来恢复，把节点补进 _GetPublicNodesAsync 的动态结果里即可。
 
         // 限制节点数量：过多会拖慢连接建立，PCL-CE 同样限制为 6 个
         return nodes.Distinct().Take(6).ToList();
@@ -709,21 +739,38 @@ public sealed class EasyTierCore : IDisposable
             using var cli = Process.Start(psi);
             if (cli is null) return [];
 
-            var output = await cli.StandardOutput.ReadToEndAsync(token).ConfigureAwait(false);
-            var err = await cli.StandardError.ReadToEndAsync(token).ConfigureAwait(false);
-            await cli.WaitForExitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var output = await cli.StandardOutput.ReadToEndAsync(token).ConfigureAwait(false);
+                var err = await cli.StandardError.ReadToEndAsync(token).ConfigureAwait(false);
+                await cli.WaitForExitAsync(token).ConfigureAwait(false);
 
-            var json = output.Trim();
-            if (json.Length == 0) json = err.Trim();
-            if (json.Length == 0) return [];
+                var json = output.Trim();
+                if (json.Length == 0) json = err.Trim();
+                if (json.Length == 0) return [];
 
-            var start = json.IndexOf('[');
-            var end = json.LastIndexOf(']');
-            if (start < 0 || end <= start) return [];
+                var start = json.IndexOf('[');
+                var end = json.LastIndexOf(']');
+                if (start < 0 || end <= start) return [];
 
-            var peers = JsonSerializer.Deserialize<List<PeerInfo>>(json[start..(end + 1)],
-                LauncherConfig.JsonOptions) ?? [];
-            return peers;
+                var peers = JsonSerializer.Deserialize<List<PeerInfo>>(json[start..(end + 1)],
+                    LauncherConfig.JsonOptions) ?? [];
+                return peers;
+            }
+            finally
+            {
+                // 超时或异常时必须显式杀掉子进程。
+                // using 的 Dispose 只是释放句柄，不会终止进程，
+                // 每 2 秒漏一个 easytier-cli.exe，挂机久了整机都会被拖慢。
+                try
+                {
+                    if (!cli.HasExited) cli.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // 进程可能恰好已退出
+                }
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -802,6 +849,10 @@ public sealed class EasyTierCore : IDisposable
 
     public void Stop()
     {
+        // 先置位再 Kill：否则 Kill 触发的 Exited 会被当成「意外退出」，
+        // 上层可能立刻开始重连，而我们正在主动关闭。
+        _stopping = true;
+
         try
         {
             if (_process is { HasExited: false })

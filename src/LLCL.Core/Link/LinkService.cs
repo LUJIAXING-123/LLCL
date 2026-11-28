@@ -134,6 +134,12 @@ public sealed class LinkService : IAsyncDisposable
     public string DisplayName { get; private set; } = "Player";
     public int HostPort { get; private set; } = RoomCode.DefaultPort;
 
+    /// <summary>加入或创建时使用的游戏端口，重建会话与转发时需要。</summary>
+    private int _joinedPort = RoomCode.DefaultPort;
+
+    /// <summary>加入时使用的完整房间码，用于内核重启后自动重连。</summary>
+    private string? _joinedCode;
+
     /// <summary>最近一次的计算状态快照。</summary>
     public LinkStatus Status { get; private set; } = new();
 
@@ -146,6 +152,15 @@ public sealed class LinkService : IAsyncDisposable
     private LinkService()
     {
         _core.OnLog += line => OnLog?.Invoke(line);
+
+        // 内核是整条联机链路的单点：它一退出，虚拟网络与端口转发全部消失。
+        // 事件先于定时器守护触发，能更快地让界面从「已连接」变成「重连中」。
+        _core.ProcessExited += code =>
+        {
+            if (State != LinkState.Connected) return;
+            Logger.Warn($"检测到联机内核退出（{code}），准备重建会话");
+            HandleCoreLost();
+        };
     }
 
     #region 内核准备
@@ -367,6 +382,11 @@ public sealed class LinkService : IAsyncDisposable
 
             JoinerLocalPort = forwardPort;
 
+            // 记录当前端口与房间码，供转发自检重建、内核重启自动重连使用
+            _tunnelLocalPort = forwardPort;
+            _joinedPort = parsed.Port;
+            _joinedCode = parsed.FullCode;
+
             // EasyTier 的 port-forward 已经在 127.0.0.1:forwardPort 上监听，
             // 并把连接转发到虚拟网络内的房主。
             // 这里不能再叠一层 TcpForwarder 绑同一端口（会 bind 失败，
@@ -470,10 +490,27 @@ public sealed class LinkService : IAsyncDisposable
 
             try
             {
+                // 守护：内核进程可能已经退出（崩溃、被杀、系统休眠后回收）。
+                // 之前的代码从不检查，内核一挂就变成「UI 显示已连接、游戏连不上」，
+                // 而且永远不会自己恢复——这就是用户说的「莫名其妙掉线」。
+                if (!_core.IsRunning)
+                {
+                    Logger.Warn("联机内核已退出，尝试重建会话");
+                    HandleCoreLost();
+                    return;
+                }
+
                 var peers = await _core.GetPeersAsync().ConfigureAwait(false);
                 _lastPeers = peers;
                 OnPeersUpdated?.Invoke(peers);
                 _RefreshStatus(peers);
+
+                // 每 15 轮（约 30 秒）检查一次转发链路是否还活着。
+                // P2P 打洞失败时节点会在 P2P 与中继之间切换，
+                // 已建立的 port-forward 会随之失效，但之前只在加入时建一次，
+                // 之后既不检查也不重建，于是「过一阵就连不上」。
+                if (++_tunnelCheckTick % 15 == 0)
+                    await _CheckTunnelAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -485,6 +522,112 @@ public sealed class LinkService : IAsyncDisposable
             }
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
     }
+
+    /// <summary>转发链路自检的轮次计数。</summary>
+    private int _tunnelCheckTick;
+
+    /// <summary>当前转发用的本地端口（加入方有效）。</summary>
+    private int _tunnelLocalPort;
+
+    /// <summary>
+    /// 定期检查端口转发是否仍然可用；失效则重建并更新状态。
+    /// </summary>
+    private async Task _CheckTunnelAsync()
+    {
+        if (IsHost || _tunnelLocalPort <= 0) return;
+        if (State != LinkState.Connected) return;
+
+        try
+        {
+            var alive = await _ProbeTunnelAsync(_tunnelLocalPort, TimeSpan.FromSeconds(4), CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (alive)
+            {
+                if (Status.TunnelReachable != true)
+                {
+                    Status = Status with { TunnelReachable = true };
+                    try { OnStatusUpdated?.Invoke(Status); } catch { }
+                }
+                return;
+            }
+
+            Logger.Warn($"转发端口 {_tunnelLocalPort} 已失联，尝试重建");
+
+            // 重建：重新向内核申请转发，成功后替换本地端口并重新广播
+            var newPort = await _core.AddPortForwardAsync(RoomCode.HostIp, _joinedPort, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (newPort <= 0)
+            {
+                Status = Status with { TunnelReachable = false };
+                try { OnStatusUpdated?.Invoke(Status); } catch { }
+                Logger.Warn("重建端口转发失败，联机可能已中断");
+                return;
+            }
+
+            _tunnelLocalPort = newPort;
+            JoinerLocalPort = newPort;
+
+            // 重新广播，让游戏的多人列表指向新端口
+            try
+            {
+                _localBroadcaster?.Stop();
+                _localBroadcaster = new LocalBroadcaster();
+                _localBroadcaster.Start($"LLCL 房间 · {_joinedPort}", newPort);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"重新广播局域网世界失败: {ex.Message}");
+            }
+
+            Status = Status with { TunnelReachable = true };
+            try { OnStatusUpdated?.Invoke(Status); } catch { }
+            Logger.Info($"端口转发已重建：{newPort}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug($"转发自检失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 内核意外退出后的处理：更新状态并尝试自动重建。
+    /// </summary>
+    private void HandleCoreLost()
+    {
+        // 防止事件与定时器守护同时触发，重复重建
+        if (Interlocked.Exchange(ref _recovering, 1) == 1) return;
+
+        _SetState(LinkState.Error, "联机内核已退出，正在尝试重连…");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // 给内核一点时间被系统完全回收
+                await Task.Delay(1500).ConfigureAwait(false);
+
+                var ok = IsHost
+                    ? await CreateRoomAsync(DisplayName, _joinedPort, CancellationToken.None)
+                        .ConfigureAwait(false)
+                    : await JoinRoomAsync(_joinedCode ?? string.Empty, DisplayName, null,
+                        CancellationToken.None).ConfigureAwait(false);
+
+                Logger.Info(ok ? "联机会话已自动重建" : "联机会话自动重建失败");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"自动重建联机会话失败: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _recovering, 0);
+            }
+        });
+    }
+
+    /// <summary>重连进行中标记，避免事件与定时器重复触发。</summary>
+    private int _recovering;
 
     /// <summary>强制刷新一次状态（界面可手动调用）。</summary>
     public async Task RefreshStatusAsync()
@@ -544,7 +687,13 @@ public sealed class LinkService : IAsyncDisposable
             Ping = ping,
             OnlineCount = players.Count == 0 ? (IsHost ? 1 : 0) : players.Count,
             LocalPort = JoinerLocalPort,
-            Players = players
+            Players = players,
+
+            // 保留上一次的转发自检结果。
+            // 这里每次都会重建整个 Status，之前没带上 TunnelReachable，
+            // 于是自检一旦设为 false，下一轮（2 秒后）就被冲回 null，
+            // UI 上的「连不上」提示永远是闪一下就消失、或者根本不出现。
+            TunnelReachable = Status.TunnelReachable
         };
 
         Status = status;
@@ -598,6 +747,12 @@ public sealed class LinkService : IAsyncDisposable
         JoinerLocalPort = null;
         CurrentRoomCode = null;
         IsHost = false;
+
+        // 转发端口与重连标记一并复位，否则下一次加入会沿用上一个房间的状态
+        _tunnelLocalPort = 0;
+        _tunnelCheckTick = 0;
+        Interlocked.Exchange(ref _recovering, 0);
+
         Status = new LinkStatus { State = LinkState.Idle };
     }
 
@@ -736,4 +891,5 @@ public sealed class TcpForwarder : IDisposable
         Stop();
     }
 }
+
 
