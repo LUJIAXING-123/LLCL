@@ -151,7 +151,16 @@ public sealed class LinkService : IAsyncDisposable
 
     private LinkService()
     {
-        _core.OnLog += line => OnLog?.Invoke(line);
+        _core.OnLog += line =>
+        {
+            OnLog?.Invoke(line);
+
+            // 内核日志里的路径相关事件作为「提前信号」：
+            // 只用来提前触发一次自检，不据此下结论。
+            // 自检本身是廉价的（本地端口 + 一次 MC 状态查询），误判没有副作用，
+            // 但能把发现断流的时间从心跳周期缩短到几乎瞬间。
+            if (_LooksLikePathEvent(line)) _probeDue = true;
+        };
 
         // 内核是整条联机链路的单点：它一退出，虚拟网络与端口转发全部消失。
         // 事件先于定时器守护触发，能更快地让界面从「已连接」变成「重连中」。
@@ -161,6 +170,28 @@ public sealed class LinkService : IAsyncDisposable
             Logger.Warn($"检测到联机内核退出（{code}），准备重建会话");
             HandleCoreLost();
         };
+    }
+
+    /// <summary>
+    /// 判断一行内核日志是否与连接路径相关。
+    /// 不同 EasyTier 版本措辞不同，这里只看通用关键词，宁可多触发几次自检。
+    /// </summary>
+    private static bool _LooksLikePathEvent(string line)
+    {
+        if (string.IsNullOrEmpty(line)) return false;
+
+        ReadOnlySpan<string> keys =
+        [
+            "relay", "peer", "route", "conn", "handshake", "timeout",
+            "disconnect", "lost", "p2p", "nat"
+        ];
+
+        foreach (var key in keys)
+        {
+            if (line.Contains(key, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
     }
 
     #region 内核准备
@@ -505,12 +536,36 @@ public sealed class LinkService : IAsyncDisposable
                 OnPeersUpdated?.Invoke(peers);
                 _RefreshStatus(peers);
 
-                // 每 15 轮（约 30 秒）检查一次转发链路是否还活着。
-                // P2P 打洞失败时节点会在 P2P 与中继之间切换，
-                // 已建立的 port-forward 会随之失效，但之前只在加入时建一次，
-                // 之后既不检查也不重建，于是「过一阵就连不上」。
-                if (++_tunnelCheckTick % 15 == 0)
+                // 路径变化检测：peer 的 IP + 连接代价构成一个「连通性指纹」。
+                // P2P 与中继之间切换时这个指纹会变（代价从 Direct 变 Relay 或反之），
+                // 而切换的一瞬间端口转发链路通常已经失效。
+                // 之前固定每 30 秒才自检一次，意味着最长 30 秒窗口内连接是死的——
+                // 玩家早就被踢出去了。改成指纹一变就立刻自检。
+                var signature = string.Join("|", peers
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Ipv4))
+                    .OrderBy(p => p.Ipv4, StringComparer.Ordinal)
+                    .Select(p => $"{p.Ipv4}:{_ClassifyCost(p)}"));
+
+                if (signature != _lastPeerSignature)
+                {
+                    _lastPeerSignature = signature;
+                    _probeDue = true;
+                }
+
+                // 除了路径变化，还保留一个心跳自检兜底：
+                // 中继静默断流时指纹可能不变，但链路已经不通。
+                if (!_probeDue &&
+                    Environment.TickCount64 - _lastProbeTick >= 10_000)
+                {
+                    _probeDue = true;
+                }
+
+                if (_probeDue)
+                {
+                    _probeDue = false;
+                    _lastProbeTick = Environment.TickCount64;
                     await _CheckTunnelAsync().ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -526,8 +581,23 @@ public sealed class LinkService : IAsyncDisposable
     /// <summary>转发链路自检的轮次计数。</summary>
     private int _tunnelCheckTick;
 
+    /// <summary>上一次的连通性指纹（peer IP + 连接代价），用于发现路径切换。</summary>
+    private string _lastPeerSignature = string.Empty;
+
+    /// <summary>是否需要在下一轮立刻自检。</summary>
+    private volatile bool _probeDue;
+
+    /// <summary>上一次自检的时间戳（Environment.TickCount64）。</summary>
+    private long _lastProbeTick;
+
     /// <summary>当前转发用的本地端口（加入方有效）。</summary>
     private int _tunnelLocalPort;
+
+    /// <summary>连续重建失败次数，用于退避。</summary>
+    private int _rebuildFailures;
+
+    /// <summary>上一次尝试重建的时间戳。</summary>
+    private long _lastRebuildTick;
 
     /// <summary>
     /// 定期检查端口转发是否仍然可用；失效则重建并更新状态。
@@ -537,6 +607,12 @@ public sealed class LinkService : IAsyncDisposable
         if (IsHost || _tunnelLocalPort <= 0) return;
         if (State != LinkState.Connected) return;
 
+        // 退避：连续重建失败时降低频率，避免房主关掉世界后
+        // 我们每 10 秒就重建一次、刷一堆日志和无意义的 RPC。
+        if (_rebuildFailures > 0 &&
+            Environment.TickCount64 - _lastRebuildTick < 15_000)
+            return;
+
         try
         {
             var alive = await _ProbeTunnelAsync(_tunnelLocalPort, TimeSpan.FromSeconds(4), CancellationToken.None)
@@ -544,6 +620,7 @@ public sealed class LinkService : IAsyncDisposable
 
             if (alive)
             {
+                _rebuildFailures = 0;
                 if (Status.TunnelReachable != true)
                 {
                     Status = Status with { TunnelReachable = true };
@@ -558,14 +635,18 @@ public sealed class LinkService : IAsyncDisposable
             var newPort = await _core.AddPortForwardAsync(RoomCode.HostIp, _joinedPort, CancellationToken.None)
                 .ConfigureAwait(false);
 
+            _lastRebuildTick = Environment.TickCount64;
+
             if (newPort <= 0)
             {
+                _rebuildFailures++;
                 Status = Status with { TunnelReachable = false };
                 try { OnStatusUpdated?.Invoke(Status); } catch { }
-                Logger.Warn("重建端口转发失败，联机可能已中断");
+                Logger.Warn($"重建端口转发失败（连续 {_rebuildFailures} 次），联机可能已中断");
                 return;
             }
 
+            _rebuildFailures = 0;
             _tunnelLocalPort = newPort;
             JoinerLocalPort = newPort;
 
@@ -751,6 +832,11 @@ public sealed class LinkService : IAsyncDisposable
         // 转发端口与重连标记一并复位，否则下一次加入会沿用上一个房间的状态
         _tunnelLocalPort = 0;
         _tunnelCheckTick = 0;
+        _lastPeerSignature = string.Empty;
+        _probeDue = false;
+        _lastProbeTick = 0;
+        _rebuildFailures = 0;
+        _lastRebuildTick = 0;
         Interlocked.Exchange(ref _recovering, 0);
 
         Status = new LinkStatus { State = LinkState.Idle };
