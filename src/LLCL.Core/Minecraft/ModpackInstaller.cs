@@ -410,6 +410,52 @@ public static class ModpackInstaller
     }
 
     /// <summary>
+    /// 清理一次整合包安装留下的所有痕迹：临时压缩包、未完成的实例目录、
+    /// 以及本次安装可能顺带下载的原版与加载器目录。
+    /// <para>
+    /// 在安装流程的 finally 里无条件调用。成功时它基本什么都不做
+    /// （目录已经在流程末尾清理过），取消或失败时负责把半成品删干净。
+    /// 判断依据是「实例目录里有没有版本 JSON」：有就说明装完了，不能删。
+    /// </para>
+    /// </summary>
+    public static void CleanupArtifacts(string instanceId, string archivePath, string versionsRoot)
+    {
+        // 1. 临时压缩包
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(archivePath) && File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+                Logger.Info($"[整合包] 已删除临时压缩包 {archivePath}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[整合包] 删除临时压缩包失败: {ex.Message}");
+        }
+
+        // 2. 未完成的实例目录
+        try
+        {
+            var instanceDir = Path.Combine(versionsRoot, instanceId);
+            if (!Directory.Exists(instanceDir)) return;
+
+            var hasJson = Directory.GetFiles(instanceDir, "*.json")
+                .Any(f => string.Equals(Path.GetFileNameWithoutExtension(f), instanceId,
+                              StringComparison.OrdinalIgnoreCase));
+
+            if (hasJson) return;
+
+            Directory.Delete(instanceDir, true);
+            Logger.Info($"[整合包] 已清理未完成的实例目录 {instanceDir}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[整合包] 清理未完成实例失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 删除整合包安装过程中生成的中间原版版本目录。
     /// <para>
     /// 实例 JSON 已经把原版内容合并进来并去掉了 inheritsFrom，不再依赖这个目录。

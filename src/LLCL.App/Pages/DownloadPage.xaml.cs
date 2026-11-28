@@ -750,7 +750,7 @@ public sealed partial class DownloadPage : Page
 
                     if (!installedMc)
                     {
-                        TaskStatusText.Text = "正在下载原版游戏…";
+                        SetStatus("正在下载原版游戏…");
                         await VanillaInstaller.InstallAsync(mc, Paths.VersionsDir, progress, token);
                         tempVanilla = true;
                     }
@@ -761,24 +761,24 @@ public sealed partial class DownloadPage : Page
                     // 仅当原版是本次临时安装、且加载器版本确认已自包含时才删除
                     if (tempVanilla)
                     {
-                        TaskStatusText.Text = "清理临时原版…";
+                        SetStatus("清理临时原版…");
                         DeleteVanillaIfRedundant(mcDir, mc, newId);
                     }
                 }, cts.Token, mc);
 
-            TaskStatusText.Text = $"✓ {newId} 安装完成";
+            SetStatus($"✓ {newId} 安装完成");
             SelectedText.Text = $"已安装 {newId}";
             _selectedVersion = newId;
             DetailButton.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
-            TaskStatusText.Text = "已取消并清理临时文件";
+            SetStatus("已取消并清理临时文件");
         }
         catch (Exception ex)
         {
             Logger.Error(ex, $"安装加载器失败 {mc} {loaderVersion}");
-            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            SetStatus("安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex));
         }
         finally
         {
@@ -1194,6 +1194,14 @@ public sealed partial class DownloadPage : Page
             var mainFile = _detailFile;
             var progress = MakeProgress();
 
+            // 这里也要走 BeginBusy：切到「下载任务」页并拿到可取消的 token。
+            // 之前用 default 传空 token，取消按钮对这条路径完全无效。
+            // BeginBusy 内部会 CloseResourceDetail 清空 _detailCard / _detailFile，
+            // 所以上面需要用的字段都已经取到局部变量里了。
+            BeginBusy();
+            var cts = _cts;
+            if (cts is null) return;
+
             // 必须走下载队列，否则不会出现在「下载任务」列表里，
             // 也无法暂停、取消或看到进度。
             var finalState = await DownloadQueue.RunAsync(
@@ -1213,7 +1221,7 @@ public sealed partial class DownloadPage : Page
                             await ResourceService.DownloadToVersionAsync(pick, versionId, type, progress, token);
                     }
                 },
-                default,
+                cts.Token,
                 versionId);
 
             if (finalState == DownloadState.Canceled)
@@ -1238,6 +1246,7 @@ public sealed partial class DownloadPage : Page
         }
         finally
         {
+            EndBusy();
             DetailDownloadButton.IsEnabled = true;
             DetailProgress.Visibility = Visibility.Collapsed;
         }
@@ -1276,39 +1285,67 @@ public sealed partial class DownloadPage : Page
         Directory.CreateDirectory(tempDir);
         var archivePath = Path.Combine(tempDir, file.FileName);
 
+        // 先把整合包名字取出来。
+        // BeginBusy 会切到「下载任务」页，而 ApplySection 会调用 CloseResourceDetail()
+        // 把 _detailCard / _detailFile 置空。之后如果再读 _detailCard 就是空引用，
+        // 表现为点了下载之后流程直接中断（看起来既没跳转也没安装）。
+        var modpackName = _detailCard.Name;
+
+        // 必须走 BeginBusy：
+        // 它会切到「下载任务」页、创建可取消的 _cts。
+        // 之前这条路径直接调 RunAsync，导致点下载后页面不动，
+        // 而且 _cts 为 null，取消按钮根本取消不了。
+        BeginBusy();
         var progress = MakeProgress();
+        var cts = _cts;
+        if (cts is null) { EndBusy(); return; }
 
-        await DownloadQueue.RunAsync(
-            $"安装整合包 {_detailCard.Name}", DownloadTaskKind.Resource,
-            async (downloader, token) =>
-            {
-                // 1. 下载整合包压缩包
-                progress?.Report(($"下载 {file.FileName}", 0.1));
-                await downloader.DownloadAllAsync(
-                    [new LLCL.Core.Net.DownloadItem
-                    {
-                        Url = file.Url,
-                        TargetPath = archivePath,
-                        Sha1 = file.Sha1,
-                        Size = file.Size
-                    }], token);
+        try
+        {
+            await DownloadQueue.RunAsync(
+                $"安装整合包 {modpackName}", DownloadTaskKind.Resource,
+                async (downloader, token) =>
+                {
+                    // 1. 下载整合包压缩包
+                    progress?.Report(($"下载 {file.FileName}", 0.1));
+                    await downloader.DownloadAllAsync(
+                        [new LLCL.Core.Net.DownloadItem
+                        {
+                            Url = file.Url,
+                            TargetPath = archivePath,
+                            Sha1 = file.Sha1,
+                            Size = file.Size
+                        }], token);
 
-                // 2. 解压并安装
-                await ModpackInstaller.InstallAsync(archivePath, instanceId, versionsRoot, progress, token);
+                    // 2. 解压并安装
+                    await ModpackInstaller.InstallAsync(archivePath, instanceId, versionsRoot, progress, token);
 
-                // 3. 清理临时压缩包
-                try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch { }
-            },
-            default,
-            instanceId);
+                    // 3. 清理临时压缩包
+                    try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch { }
+                },
+                cts.Token,
+                instanceId);
 
-        DetailStatus.Text = $"整合包已安装为版本「{instanceId}」，可在首页启动";
+            DetailStatus.Text = $"整合包已安装为版本「{instanceId}」，可在首页启动";
+            _selectedVersion = instanceId;
+        }
+        catch (OperationCanceledException)
+        {
+            DetailStatus.Text = "已取消安装";
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "安装整合包失败");
+            DetailStatus.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+        }
+        finally
+        {
+            EndBusy();
 
-        // 左侧列表是「可下载的原版版本」，不是已安装版本，所以这里不需要动它。
-        // 之前这里错误地把 VersionManager.ScanAll() 的结果直接赋给 VersionList，
-        // 而该列表的模板类型是 VersionItem，取模板值时抛
-        // 「VersionEntry 不是投影类型」的 ArgumentException，弹出严重错误框。
-        // 已安装版本的变化由 VersionManager.VersionsChanged 广播，首页与版本列表页会自行刷新。
+            // 无论成功还是取消，都把残留的半成品与临时压缩包清掉。
+            // 之前取消后实例目录会留在 versions 下，看起来像装好了但启动不了。
+            ModpackInstaller.CleanupArtifacts(instanceId, archivePath, versionsRoot);
+        }
     }
 
     #endregion
@@ -1889,23 +1926,23 @@ public sealed partial class DownloadPage : Page
             if (finalState == DownloadState.Canceled)
             {
                 // 用户取消是正常行为，不该报成功也不该报失败
-                TaskStatusText.Text = "已取消整合包安装";
+                SetStatus("已取消整合包安装");
                 return;
             }
 
-            TaskStatusText.Text = $"✓ 整合包已安装为版本「{instanceId}」，可在首页启动";
+            SetStatus($"✓ 整合包已安装为版本「{instanceId}」，可在首页启动");
 
             // 触发版本列表刷新，让首页与左侧列表立即看到新实例
             VersionManager.NotifyChanged();
         }
         catch (OperationCanceledException)
         {
-            TaskStatusText.Text = "已取消整合包安装";
+            SetStatus("已取消整合包安装");
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "安装整合包失败");
-            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            SetStatus("安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex));
         }
         finally
         {
@@ -1957,17 +1994,17 @@ public sealed partial class DownloadPage : Page
             LauncherConfig.Current.LastInstance = _selectedVersion;
             LauncherConfig.Current.Save();
 
-            TaskStatusText.Text = $"✓ {_selectedVersion} 安装完成";
+            SetStatus($"✓ {_selectedVersion} 安装完成");
             DetailButton.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
-            TaskStatusText.Text = "已取消并清理临时文件";
+            SetStatus("已取消并清理临时文件");
         }
         catch (Exception ex)
         {
             Logger.Error(ex, $"安装 {_selectedVersion} 失败");
-            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            SetStatus("安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex));
         }
         finally
         {
@@ -2074,7 +2111,7 @@ public sealed partial class DownloadPage : Page
 
             if (_resourceFiles.Count == 0)
             {
-                TaskStatusText.Text = "没有找到可下载的文件";
+                SetStatus("没有找到可下载的文件");
                 return;
             }
 
@@ -2087,16 +2124,16 @@ public sealed partial class DownloadPage : Page
                     await ResourceService.DownloadToVersionAsync(file, targetVersion, type, progress, token);
                 }, targetVersion: targetVersion);
 
-            TaskStatusText.Text = $"✓ 已下载 {file.FileName} 到 {targetVersion}";
+            SetStatus($"✓ 已下载 {file.FileName} 到 {targetVersion}");
         }
         catch (OperationCanceledException)
         {
-            TaskStatusText.Text = "已取消并清理临时文件";
+            SetStatus("已取消并清理临时文件");
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "下载社区资源失败");
-            TaskStatusText.Text = "下载失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            SetStatus("下载失败：" + LLCL.Core.Link.FriendlyError.ToText(ex));
         }
         finally
         {
@@ -2168,7 +2205,7 @@ public sealed partial class DownloadPage : Page
             CancelButton.Visibility = Visibility.Visible;
             PauseButton.Visibility = Visibility.Visible;
             PauseButton.Content = task.State == DownloadState.Paused ? "继续" : "暂停";
-            TaskStatusText.Text = task.ProgressText;
+            SetStatus(task.ProgressText);
         }
     });
 
@@ -2308,9 +2345,9 @@ public sealed partial class DownloadPage : Page
         DownloadQueue.CancelAndRemove(id);
         RefreshTasks();
 
-        TaskStatusText.Text = wasRunning
+        SetStatus(wasRunning
             ? $"已取消「{task.Title}」"
-            : $"已从列表移除「{task.Title}」";
+            : $"已从列表移除「{task.Title}」");
     }
 
     #endregion
@@ -2350,6 +2387,19 @@ public sealed partial class DownloadPage : Page
         RefreshTasks();
     }
 
+    /// <summary>
+    /// 记录一条流程状态。
+    /// <para>
+    /// 界面上不再有全局状态行——每个任务自己就在「下载任务」页显示阶段文字与错误，
+    /// 再多一行反而和卡片内容重复。这里只落日志，便于事后排查。
+    /// </para>
+    /// </summary>
+    private static void SetStatus(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        Logger.Info("[下载] " + message);
+    }
+
     private IProgress<(string step, double ratio)> MakeProgress() =>
         new Progress<(string step, double ratio)>(p =>
         {
@@ -2358,7 +2408,7 @@ public sealed partial class DownloadPage : Page
             // 约定：ratio < 0 表示该阶段没有可量化的进度（例如运行 Forge 安装器）。
             var indeterminate = p.ratio < 0;
 
-            TaskStatusText.Text = p.step;
+            SetStatus(p.step);
 
             DownloadQueue.SetIndeterminate(indeterminate ? p.step : null);
         });
@@ -2373,13 +2423,13 @@ public sealed partial class DownloadPage : Page
         {
             DownloadQueue.Resume(task.Id);
             PauseButton.Content = "暂停";
-            TaskStatusText.Text = "已继续下载";
+            SetStatus("已继续下载");
         }
         else
         {
             DownloadQueue.Pause(task.Id);
             PauseButton.Content = "继续";
-            TaskStatusText.Text = "已暂停下载，点击“继续”恢复";
+            SetStatus("已暂停下载，点击“继续”恢复");
         }
     }
 
@@ -2388,7 +2438,7 @@ public sealed partial class DownloadPage : Page
         // 取消当前所有未完成的下载，只清理各自的临时文件，不做版本级删除。
         _cts?.Cancel();
         DownloadQueue.Cancel();
-        TaskStatusText.Text = "已取消下载";
+        SetStatus("已取消下载");
     }
 
     private void SourceSettings_Click(object sender, RoutedEventArgs e) => MainWindow.Instance?.Navigate("settings");
@@ -2426,6 +2476,8 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
+
 
 
 

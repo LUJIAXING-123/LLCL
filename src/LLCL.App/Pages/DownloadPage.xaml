@@ -424,7 +424,6 @@
                 <Grid x:Name="PanelTasks" RowSpacing="10" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
@@ -441,11 +440,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- 全局状态行：安装流程的每一步提示都显示在这里 -->
-                    <TextBlock Grid.Row="1" x:Name="TaskStatusText" FontSize="12" TextWrapping="Wrap"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                    <ListView Grid.Row="2" x:Name="TaskList" SelectionMode="None">
+                    <ListView Grid.Row="1" x:Name="TaskList" SelectionMode="None">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:TaskCard">
                                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,8" Padding="12">

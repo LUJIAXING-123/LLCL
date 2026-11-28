@@ -177,6 +177,11 @@ public static class DownloadQueue
         await _runnerGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // 进入实际下载前先校正全局暂停标志：
+            // 只剩已完成/已取消的任务时，队列本身不该是暂停状态，
+            // 否则本次新建的下载器会立刻卡在暂停等待里。
+            lock (_lock) IsQueuePaused = _tasks.Any(t => t.State == DownloadState.Paused);
+
             var downloader = new FileDownloader();
             task.Downloader = downloader;
 
@@ -420,6 +425,14 @@ public static class DownloadQueue
         }
 
         foreach (var task in affected) _Notify(task);
+
+        // 取消之后必须重算全局暂停标志。
+        // 之前这里不重算：用户「暂停」再「取消」，IsQueuePaused 会一直停在 true，
+        // 而整合包安装随后会新建一个独立下载器去补文件，
+        // 那个下载器一进 _WaitIfPausedAsync 就永远等下去——
+        // 表现就是「压缩包下完了却卡住，安装器根本不启动」。
+        lock (_lock) IsQueuePaused = _tasks.Any(t => t.State == DownloadState.Paused);
+
         if (affected.Count == 0) Changed?.Invoke();
     }
 
