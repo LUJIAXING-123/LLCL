@@ -302,18 +302,37 @@ public sealed class LauncherConfig
         }
     }
 
+    /// <summary>保存配置时的锁，避免多页面同时保存互相覆盖。</summary>
+    private static readonly object SaveLock = new();
+
     public void Save()
     {
-        try
+        lock (SaveLock)
         {
-            Directory.CreateDirectory(Paths.DataRoot);
-            var json = JsonSerializer.Serialize(this, JsonOptions);
-            File.WriteAllText(Paths.ConfigFile, json);
-            OnChanged?.Invoke();
-        }
-        catch (Exception ex)
-        {
-            Logger.Error(ex, "保存配置失败");
+            try
+            {
+                Directory.CreateDirectory(Paths.DataRoot);
+                var json = JsonSerializer.Serialize(this, JsonOptions);
+
+                // 先写临时文件再整体替换。
+                // 直接覆盖写入时，一旦进程中途退出（崩溃、断电、被结束），
+                // 留下的就是半截 JSON，下次启动解析失败会把所有设置重置为默认值。
+                var target = Paths.ConfigFile;
+                var temp = target + ".tmp";
+
+                File.WriteAllText(temp, json);
+
+                if (File.Exists(target))
+                    File.Move(temp, target, overwrite: true);
+                else
+                    File.Move(temp, target);
+
+                OnChanged?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "保存配置失败");
+            }
         }
     }
 

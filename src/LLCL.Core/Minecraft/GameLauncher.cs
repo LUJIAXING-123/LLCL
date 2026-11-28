@@ -161,7 +161,11 @@ public sealed class GameLauncher
         }
         else if (!string.IsNullOrEmpty(version.MinecraftArguments))
         {
-            foreach (var part in version.MinecraftArguments.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            // 老版本用单个字符串存参数。按空格裸拆会把带空格的值拆断，
+            // 例如玩家名含空格时 --username 后面会被拆成两段。
+            // 这里按「空格分隔、双引号可包裹整段」的规则解析，
+            // 再对每个 token 做占位符替换。
+            foreach (var part in SplitArguments(version.MinecraftArguments))
                 args.Add(ArgumentEvaluator.Substitute(part, placeholder));
         }
 
@@ -368,5 +372,41 @@ public sealed class GameLauncher
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 按「空格分隔、双引号包裹整段」的规则拆分老版参数串。
+    /// 引号内的空格不拆，引号本身不保留。
+    /// </summary>
+    private static List<string> SplitArguments(string input)
+    {
+        var result = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+
+        foreach (var c in input)
+        {
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+
+                continue;
+            }
+
+            current.Append(c);
+        }
+
+        if (current.Length > 0) result.Add(current.ToString());
+        return result;
     }
 }

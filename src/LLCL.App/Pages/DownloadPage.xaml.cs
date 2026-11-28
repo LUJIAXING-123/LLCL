@@ -48,6 +48,12 @@ public sealed partial class DownloadPage : Page
 
         InitResourceFilters();
 
+        // 默认选中项：原版页看正式版，加载器页默认 Forge + 正式版。
+        // 放在代码里设置，避免 XAML 里每个 RadioButton 都要写一遍 IsChecked。
+        if (RadioRelease.IsChecked != true) RadioRelease.IsChecked = true;
+        if (LoaderForge.IsChecked != true) LoaderForge.IsChecked = true;
+        if (LoaderTypeRelease.IsChecked != true) LoaderTypeRelease.IsChecked = true;
+
         DownloadQueue.Changed += OnQueueChanged;
         VersionManager.VersionsChanged += OnVersionsChanged;
         DownloadQueue.ProgressUpdated += OnQueueProgress;
@@ -578,8 +584,14 @@ public sealed partial class DownloadPage : Page
     private void LoaderSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
         => ApplyLoaderSearch();
 
+    private void LoaderType_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        ApplyLoaderSearch();
+    }
+
     /// <summary>
-    /// 搜索游戏版本。作用在左列，右列保持不变——
+    /// 搜索 / 筛选游戏版本（左列）。右列不动——
     /// 用户是在挑「给哪个版本装」，不是筛选加载器版本号。
     /// </summary>
     private void ApplyLoaderSearch()
@@ -588,22 +600,43 @@ public sealed partial class DownloadPage : Page
 
         var keyword = LoaderSearchBox.Text?.Trim() ?? string.Empty;
 
+        // 版本类型：默认只看正式版，可选快照或全部
+        var includeAll = LoaderTypeAll.IsChecked == true;
+        var includeSnapshot = LoaderTypeSnapshot.IsChecked == true;
+        var includeRelease = LoaderTypeRelease.IsChecked == true || (!includeAll && !includeSnapshot);
+
         var items = _manifest.Versions
-            .Where(v => v.Type == "release")
+            .Where(v => includeAll ||
+                        (includeRelease && v.Type == "release") ||
+                        (includeSnapshot && v.Type == "snapshot"))
             .Where(v => keyword.Length == 0 ||
                         v.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            .Take(120)
+            .Take(150)
             .Select(v => new VersionItem
             {
                 Id = v.Id,
-                TypeDisplay = "正式版",
+                TypeDisplay = v.Type switch
+                {
+                    "release" => "正式版",
+                    "snapshot" => "快照",
+                    _ => v.Type
+                },
                 ReleaseDate = FormatReleaseDate(v.ReleaseTime)
             })
             .ToList();
 
         McVersionList.ItemsSource = items;
 
-        if (items.Count > 0) McVersionList.SelectedIndex = 0;
+        if (items.Count > 0)
+        {
+            McVersionList.SelectedIndex = 0;
+        }
+        else
+        {
+            LoaderVersionList.ItemsSource = null;
+            LoaderSummary.Text = "没有匹配的游戏版本，换个关键词或筛选条件试试";
+            InstallLoaderButton.IsEnabled = false;
+        }
     }
 
     /// <summary>

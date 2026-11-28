@@ -174,7 +174,15 @@ public static class AccountManager
         foreach (var account in Accounts.ToList())
         {
             if (account.Kind == AccountKind.Offline) continue;
-            if (!account.IsExpired) continue;
+
+            // 不能只看到期时间。
+            // 有一类账号令牌没过期，但缺少 profiles.mc 绑定，
+            // 它能通过 profile 接口、却会在加入正版服务器时 403。
+            // 这种必须重新签发才能自愈，否则永远卡在「有效期内」。
+            var brokenBinding = account.Kind == AccountKind.Microsoft &&
+                                !MicrosoftAuth.HasProfileBinding(account.AccessToken, account.Uuid);
+
+            if (!account.IsExpired && !brokenBinding) continue;
 
             try
             {

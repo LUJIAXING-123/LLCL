@@ -75,8 +75,11 @@ public static class VersionLoader
             if (item is JsonValue && item.GetValueKind() == JsonValueKind.String)
                 list.Add(item.GetValue<string>());
             else if (item is JsonObject o)
-                list.Add(JsonSerializer.Deserialize<Dictionary<string, object?>>(o.ToJsonString(),
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new Dictionary<string, object?>());
+                // 保留 JsonObject 本身，不要反序列化成 Dictionary<string, object?>。
+                // System.Text.Json 把 object 一律反序列化成 JsonElement，
+                // 之后 Flatten 里对 string / List<object?> 的判断全部失配，
+                // 带 rules 的参数会被静默丢弃（见 ArgumentEvaluator.Flatten）。
+                list.Add(o);
         }
 
         return list;

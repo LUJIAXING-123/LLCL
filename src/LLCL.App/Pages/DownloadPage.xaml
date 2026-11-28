@@ -132,10 +132,27 @@
                                      Checked="Loader_Changed" />
                     </StackPanel>
 
-                    <!-- 第二行筛选：搜索 -->
-                    <AutoSuggestBox Grid.Row="2" x:Name="LoaderSearchBox" PlaceholderText="搜索游戏版本号"
-                                    QuerySubmitted="LoaderSearch_Submitted"
-                                    TextChanged="LoaderSearch_TextChanged" />
+                    <!-- 第二行筛选：游戏版本类型 + 搜索 -->
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <RadioButton x:Name="LoaderTypeRelease" Content="正式版" GroupName="LoaderType"
+                                         Checked="LoaderType_Changed" />
+                            <RadioButton x:Name="LoaderTypeSnapshot" Content="快照" GroupName="LoaderType"
+                                         Checked="LoaderType_Changed" />
+                            <RadioButton x:Name="LoaderTypeAll" Content="全部" GroupName="LoaderType"
+                                         Checked="LoaderType_Changed" />
+                        </StackPanel>
+
+                        <AutoSuggestBox Grid.Column="1" x:Name="LoaderSearchBox"
+                                        PlaceholderText="搜索游戏版本号"
+                                        QuerySubmitted="LoaderSearch_Submitted"
+                                        TextChanged="LoaderSearch_TextChanged" />
+                    </Grid>
 
                     <!-- 两列：左游戏版本，右加载器版本 -->
                     <Grid Grid.Row="3" ColumnSpacing="12">

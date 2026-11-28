@@ -212,9 +212,10 @@ public static class DownloadQueue
                     await Task.Delay(500).ConfigureAwait(false);
                     if (!syncing) break;
 
-                    // 优先采样队列自己的下载器；若内部流程新建了下载器则采样 Active
-                    var activeDownloader = FileDownloader.Active ?? downloader;
-                    var snapshot = activeDownloader.Snapshot;
+                    // 只采样本任务自己的下载器。
+                    // 之前会优先用静态的 FileDownloader.Active，那是「最后创建的下载器」，
+                    // 并行跑多个任务时拿到的是别人的统计，进度条与速度就串台了。
+                    var snapshot = downloader.Snapshot;
                     if (snapshot is null) continue;
 
                     task.Ratio = snapshot.Ratio;
@@ -357,12 +358,17 @@ public static class DownloadQueue
 
                 task.Downloader?.Pause();
                 task.State = DownloadState.Paused;
-
-                // 让所有下载器（含内部自行创建的那些）一起停下来
-                IsQueuePaused = true;
-
                 affected.Add(task);
             }
+        }
+
+        // 只有「暂停全部」时才置全局暂停。
+        // 之前无论暂停单个还是全部都置 IsQueuePaused = true，
+        // 而 _WaitIfPausedAsync 对所有下载器生效，于是暂停任务 A
+        // 会把同时在跑的 B、C 一起卡住，界面上却仍显示「下载中」。
+        if (taskId is null)
+        {
+            lock (_lock) IsQueuePaused = true;
         }
 
         foreach (var task in affected) _Notify(task);

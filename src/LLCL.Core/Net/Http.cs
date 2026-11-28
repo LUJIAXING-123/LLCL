@@ -34,14 +34,25 @@ public static class Http
                         MaxConnectionsPerServer = 128
                     };
 
+                    // 代理必须真的挂到 handler 上。
+                    // 之前只保存 _proxyUrl 并重建 Client，却从没赋给 handler.Proxy，
+                    // 所以设置里的代理选项完全不生效，下载仍然直连。
+                    if (!string.IsNullOrWhiteSpace(_proxyUrl))
+                    {
+                        handler.UseProxy = true;
+                        handler.Proxy = new System.Net.WebProxy(_proxyUrl);
+                    }
+                    else
+                    {
+                        handler.UseProxy = false;
+                    }
+
                     _client = new HttpClient(handler)
                     {
                         Timeout = TimeSpan.FromSeconds(180)
                     };
                     _client.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
                     _client.DefaultRequestHeaders.Accept.ParseAdd("*/*");
-                    if (_proxyUrl is not null)
-                        _client.DefaultRequestHeaders.Accept.Clear();
                 }
 
                 return _client;

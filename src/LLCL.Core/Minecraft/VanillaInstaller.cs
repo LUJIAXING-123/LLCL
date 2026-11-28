@@ -204,13 +204,15 @@ public static class VanillaInstaller
             {
                 nativeClassifier = nativeClassifier.Replace("${arch}", _NativeArch, StringComparison.Ordinal);
                 var nativeArtifact = lib.Downloads?.Classifiers?.GetValueOrDefault(nativeClassifier);
-                if (nativeArtifact is not null)
+                if (nativeArtifact is not null && !string.IsNullOrEmpty(nativeArtifact.Path))
                 {
                     add(new Net.DownloadItem
                     {
                         Url = nativeArtifact.Url,
-                        TargetPath = Path.Combine(Paths.LibrariesDir, coordinate.ToPath().Replace(
-                            $"{coordinate.Version}/", $"{coordinate.Version}/", StringComparison.Ordinal)),
+                        // 必须用 nativeArtifact.Path：它带 -natives-windows 这类 classifier 后缀。
+                        // 之前用的是不带 classifier 的 coordinate.ToPath()，文件存到了别处，
+                        // 后面按 Path 找 native jar 就找不到，解压不出 dll。
+                        TargetPath = Path.Combine(Paths.LibrariesDir, nativeArtifact.Path),
                         Sha1 = nativeArtifact.Sha1,
                         Size = nativeArtifact.Size
                     });

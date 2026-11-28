@@ -55,6 +55,15 @@ public sealed class ModpackFile
 
     /// <summary>客户端是否必须安装。optional 的文件默认跳过。</summary>
     public bool Required { get; init; } = true;
+
+    /// <summary>
+    /// CurseForge 的项目 ID。manifest 里不提供直链，
+    /// 需要凭 projectID + fileID 现查下载地址。
+    /// </summary>
+    public long? CurseForgeProjectId { get; init; }
+
+    /// <summary>CurseForge 的文件 ID。</summary>
+    public long? CurseForgeFileId { get; init; }
 }
 
 /// <summary>
@@ -274,10 +283,51 @@ public static class ModpackInstaller
         }
     }
 
+    /// <summary>
+    /// 用 projectID + fileID 查 CurseForge 文件的直链。
+    /// 官方 API 需要密钥，这里走 PCL 使用的镜像站，无需鉴权。
+    /// 查不到返回 null，调用方跳过该文件而不是让整包失败。
+    /// </summary>
+    private static async Task<string?> ResolveCurseForgeUrlAsync(long projectId, long fileId,
+        CancellationToken ct)
+    {
+        // 先查镜像站的文件详情，里面带 downloadUrl
+        var endpoints = new[]
+        {
+            $"https://mod.mcimirror.top/curseforge/v1/mods/{projectId}/files/{fileId}",
+            $"https://api.curseforge.com/v1/mods/{projectId}/files/{fileId}"
+        };
+
+        foreach (var endpoint in endpoints)
+        {
+            try
+            {
+                var body = await Net.Http.GetStringAsync(endpoint, 1, ct).ConfigureAwait(false);
+                var json = System.Text.Json.Nodes.JsonNode.Parse(body);
+
+                var url = json?["data"]?["downloadUrl"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(url)) return url;
+
+                // downloadUrl 为空时用 fileName 拼 CDN 地址
+                var fileName = json?["data"]?["fileName"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(fileName))
+                {
+                    return
+                        $"https://edge.forgecdn.net/files/{fileId / 1000}/{fileId % 1000}/{Uri.EscapeDataString(fileName)}";
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"解析 CurseForge 文件地址失败 {endpoint}: {ex.Message}");
+            }
+        }
+
+        return null;
+    }
+
     private static async Task DownloadFilesAsync(List<ModpackFile> files, string instanceDir,
         IProgress<(string step, double ratio)>? progress, CancellationToken ct)
-    {
-        var downloader = new FileDownloader();
+    {        var downloader = new FileDownloader();
         var items = new List<DownloadItem>();
         var total = files.Count;
         var done = 0;
@@ -300,7 +350,31 @@ public static class ModpackInstaller
                 continue;
             }
 
-            items.Add(new DownloadItem { Url = file.Url, TargetPath = target, Sha1 = file.Sha1, Size = file.Size });
+            // CurseForge 的 manifest 只有 projectID / fileID，没有直链。
+            // 之前这里直接把空 URL 塞进下载项，结果每个模组都下载失败，
+            // 还留下一个看起来装好了、实际上 mods 目录是空的实例。
+            var url = file.Url;
+            if (string.IsNullOrWhiteSpace(url) && file.CurseForgeProjectId is > 0 && file.CurseForgeFileId is > 0)
+            {
+                url = await ResolveCurseForgeUrlAsync(file.CurseForgeProjectId!.Value,
+                    file.CurseForgeFileId!.Value, ct).ConfigureAwait(false);
+
+                if (string.IsNullOrWhiteSpace(url))
+                {
+                    Logger.Warn($"[整合包] 无法解析下载地址: {file.CurseForgeProjectId}/{file.CurseForgeFileId}");
+                    continue;
+                }
+
+                progress?.Report(($"解析文件地址 {done + 1}/{total}", 0.35));
+            }
+
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                Logger.Warn($"[整合包] 跳过无下载地址的文件: {file.RelativePath}");
+                continue;
+            }
+
+            items.Add(new DownloadItem { Url = url, TargetPath = target, Sha1 = file.Sha1, Size = file.Size });
         }
 
         if (items.Count == 0) return;
@@ -521,7 +595,9 @@ public static class ModpackInstaller
                 {
                     RelativePath = $"mods/{projectId}-{fileId}.jar",
                     Url = string.Empty, // 需要按 ID 解析
-                    Required = file["required"]?.GetValue<bool>() ?? true
+                    Required = file["required"]?.GetValue<bool>() ?? true,
+                    CurseForgeProjectId = projectId,
+                    CurseForgeFileId = fileId
                 });
             }
         }

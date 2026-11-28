@@ -278,6 +278,26 @@ public static class LoaderInstaller
         };
     }
 
+    /// <summary>终止安装器进程（含子进程），失败只记日志。</summary>
+    private static void TryKillProcess(System.Diagnostics.Process process)
+    {
+        try
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"终止安装器进程失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>把任务的异常标记为已观察，避免在终结器线程上重抛导致崩溃弹窗。</summary>
+    private static void ObserveQuietly(Task task)
+    {
+        if (task.IsCompleted) return;
+        task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+    }
+
     /// <summary>
     /// 确保原版版本已安装。已装且 JSON 完整时直接返回，不做任何下载。
     /// </summary>
@@ -842,8 +862,30 @@ public static class LoaderInstaller
                 }
             }, ct);
 
-            await process.WaitForExitAsync(ct).ConfigureAwait(false);
-            await Task.WhenAll(readTask, errTask).ConfigureAwait(false);
+            try
+            {
+                // 加超时兜底：安装器偶尔会卡在某个下载上不退出，
+                // 没有超时的话这里会一直等下去，用户只能强杀程序。
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromMinutes(15));
+
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                await Task.WhenAll(readTask, errTask).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消或超时都要把安装器进程杀掉。
+                // 之前只是向上抛异常，using 释放的 Process 并不会终止子进程，
+                // 后台的 java 会继续往版本目录里写，留下半成品。
+                TryKillProcess(process);
+                throw;
+            }
+            finally
+            {
+                // 读线程可能还挂在重定向流上，这里不 await，仅确保不抛出未观察异常
+                ObserveQuietly(readTask);
+                ObserveQuietly(errTask);
+            }
 
             if (process.ExitCode == 0) break;
 

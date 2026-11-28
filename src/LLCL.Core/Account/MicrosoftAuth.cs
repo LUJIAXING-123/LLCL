@@ -313,12 +313,13 @@ public static class MicrosoftAuth
         var uhs = xsts["DisplayClaims"]?["xui"]?[0]?["uhs"]?.GetValue<string>()
                     ?? throw new AuthException("XSTS 返回数据缺少用户哈希");
 
-        // 诊断：把 XSTS 响应的完整结构记入日志，
-        // 便于判断当前登录的是哪个账号、令牌是否真的带有 Minecraft 权限
+        // 诊断信息只记录账号身份，<b>绝不能记录完整响应</b>。
+        // XSTS 响应里含有有效的 Token 字段，写进日志等于把令牌明文留在磁盘上，
+        // 用户导出诊断包时就会一起带出去。
         try
         {
-            Logger.Info($"[认证诊断] XSTS 响应: {xsts.ToJsonString()}");
-            Logger.Info($"[认证诊断] 使用的 ClientId: {ClientId}");
+            var diagXuid = xsts["DisplayClaims"]?["xui"]?[0]?["xid"]?.GetValue<string>();
+            Logger.Info($"[认证] XSTS 通过，XUID={diagXuid ?? "(未知)"}");
         }
         catch { }
 
