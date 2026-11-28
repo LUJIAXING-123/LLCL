@@ -1254,6 +1254,76 @@ public sealed partial class DownloadPage : Page
         }
     }
 
+    private enum DuplicateChoice
+    {
+        Overwrite,
+        NewCopy,
+        Cancel
+    }
+
+    /// <summary>
+    /// 找出已安装的同名整合包实例。
+    /// 判断依据优先用实例里记录的整合包名（VersionSettings.DisplayName），
+    /// 退而求其次看目录名，避免用户改过显示名后识别不到。
+    /// </summary>
+    private static string? FindExistingModpackInstance(string versionsRoot, string modpackName)
+    {
+        if (!Directory.Exists(versionsRoot)) return null;
+
+        foreach (var dir in Directory.GetDirectories(versionsRoot))
+        {
+            var id = Path.GetFileName(dir);
+
+            if (string.Equals(id, modpackName, StringComparison.CurrentCultureIgnoreCase))
+                return id;
+
+            try
+            {
+                var settings = LLCL.Core.Minecraft.VersionSettings.Load(id);
+                if (!string.IsNullOrWhiteSpace(settings.DisplayName) &&
+                    string.Equals(settings.DisplayName, modpackName, StringComparison.CurrentCultureIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(settings.ModpackSource))
+                {
+                    return id;
+                }
+            }
+            catch
+            {
+                // 读不到设置就当没装过
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>询问用户如何处理重复安装。</summary>
+    private async Task<DuplicateChoice> AskDuplicateModpackAsync(string existingId, string modpackName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "这个整合包已经装过了",
+            Content = new TextBlock
+            {
+                Text = $"已存在实例「{existingId}」（{modpackName}）。\n\n" +
+                       "覆盖安装会更新这个实例里的游戏与模组，保留你的存档与配置。\n" +
+                       "新建副本会再占一份磁盘空间。",
+                TextWrapping = TextWrapping.Wrap
+            },
+            PrimaryButtonText = "覆盖安装",
+            SecondaryButtonText = "新建副本",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        return await dialog.ShowAsync() switch
+        {
+            ContentDialogResult.Primary => DuplicateChoice.Overwrite,
+            ContentDialogResult.Secondary => DuplicateChoice.NewCopy,
+            _ => DuplicateChoice.Cancel
+        };
+    }
+
     /// <summary>
     /// 安装整合包：先下载压缩包，再解压成独立实例。
     /// 整合包自带完整的游戏与加载器信息，因此不需要用户先选一个已有版本。
@@ -1272,16 +1342,49 @@ public sealed partial class DownloadPage : Page
 
         if (string.IsNullOrWhiteSpace(instanceId)) instanceId = "Modpack";
 
-        // 重名时追加序号
         var versionsRoot = Paths.VersionsDir;
-        var candidate = instanceId;
-        var suffix = 2;
-        while (Directory.Exists(Path.Combine(versionsRoot, candidate)))
+
+        // 先看是否已经装过同一个整合包。
+        // 之前只按目录名判重：目录已存在就无脑加 "-2"，
+        // 结果重复安装会在磁盘上留下两份完整副本（实测各 670 MB）。
+        // 现在按「实例里记录的整合包名」识别，并让用户自己决定怎么处理。
+        var existing = FindExistingModpackInstance(versionsRoot, instanceId);
+
+        if (existing is not null)
         {
-            candidate = $"{instanceId}-{suffix}";
-            suffix++;
+            var choice = await AskDuplicateModpackAsync(existing, instanceId);
+            if (choice == DuplicateChoice.Cancel) return;
+
+            if (choice == DuplicateChoice.Overwrite)
+            {
+                // 覆盖安装：沿用原目录，不新建副本
+                instanceId = existing;
+            }
+            else
+            {
+                // 新建副本：追加序号
+                var copy = instanceId;
+                var n = 2;
+                while (Directory.Exists(Path.Combine(versionsRoot, copy)))
+                {
+                    copy = $"{instanceId}-{n}";
+                    n++;
+                }
+                instanceId = copy;
+            }
         }
-        instanceId = candidate;
+        else
+        {
+            // 没有同名整合包，但目录名被别的版本占了，仍然要避让
+            var candidate = instanceId;
+            var suffix = 2;
+            while (Directory.Exists(Path.Combine(versionsRoot, candidate)))
+            {
+                candidate = $"{instanceId}-{suffix}";
+                suffix++;
+            }
+            instanceId = candidate;
+        }
 
         var tempDir = Path.Combine(Paths.DataRoot, "Cache", "Modpack");
         Directory.CreateDirectory(tempDir);
