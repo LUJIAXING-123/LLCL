@@ -74,3 +74,6 @@ pclce/
 dist/
 tests/**/TestResults/
 
+# 临时验证输出目录（编译被占用时的备用输出）
+bin-verify/
+
