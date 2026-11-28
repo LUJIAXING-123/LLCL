@@ -47,15 +47,27 @@ public static class VanillaInstaller
         result.TotalBytes = items.Sum(i => i.Size);
 
         progress?.Report(($"下载 {items.Count} 个文件", 0.2));
+        Logger.Info($"原版 {versionId}：需要下载 {items.Count} 个文件，共 "
+                    + Net.DownloadTask.FormatSize(result.TotalBytes));
 
         var downloader = new Net.FileDownloader();
+        var lastLog = 0L;
         downloader.Progress += (_, e) =>
         {
             var ratio = e.TotalBytes > 0 ? (double)e.DownloadedBytes / e.TotalBytes : 0.0;
             progress?.Report(($"下载 {e.CompletedFiles}/{e.TotalFiles} 个文件", 0.2 + ratio * 0.75));
+
+            // 每 10 秒记一次，方便事后确认究竟停在哪一步
+            var now = Environment.TickCount64;
+            if (now - lastLog < 10_000) return;
+            lastLog = now;
+            Logger.Info($"原版 {versionId}：文件 {e.CompletedFiles}/{e.TotalFiles}，"
+                        + $"{Net.DownloadTask.FormatSize(e.DownloadedBytes)}"
+                        + $"/{Net.DownloadTask.FormatSize(e.TotalBytes)}");
         };
 
         await downloader.DownloadAllAsync(items, ct).ConfigureAwait(false);
+        Logger.Info($"原版 {versionId}：文件下载完成");
 
         result.DownloadedFiles = items.Count;
 

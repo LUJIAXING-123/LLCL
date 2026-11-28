@@ -209,6 +209,7 @@ public sealed class FileDownloader
         var unknown = items.Where(i => i.Size <= 0).ToList();
         if (unknown.Count > 0)
         {
+            Logger.Info($"有 {unknown.Count} 个文件大小未知，先做 HEAD 探测");
             var probeTasks = unknown.Select(async item =>
             {
                 try
@@ -234,6 +235,7 @@ public sealed class FileDownloader
             }).ToArray();
 
             await Task.WhenAll(probeTasks).ConfigureAwait(false);
+            Logger.Info("文件大小探测完成");
         }
 
         _innerCts = new CancellationTokenSource();
@@ -265,6 +267,8 @@ public sealed class FileDownloader
                 _RaiseProgress(null);
                 return;
             }
+
+            Logger.Info($"开始下载 {missing.Count} 个缺失文件（共 {items.Count} 个）");
 
             await _DownloadMissingAsync(missing, token).ConfigureAwait(false);
 

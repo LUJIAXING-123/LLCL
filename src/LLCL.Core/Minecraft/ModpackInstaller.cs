@@ -149,8 +149,10 @@ public static class ModpackInstaller
         // ---------- 2. 下载缺失文件 ----------
         if (info.Files.Count > 0)
         {
+            Logger.Info($"[整合包] 开始下载 {info.Files.Count} 个文件（必需 {info.Files.Count(f => f.Required)} 个）");
             progress?.Report(($"正在下载 {info.Files.Count} 个文件", 0.35));
             await DownloadFilesAsync(info.Files, instanceDir, progress, ct).ConfigureAwait(false);
+            Logger.Info("[整合包] 文件下载阶段结束");
         }
 
         // ---------- 3. 安装游戏与加载器 ----------
@@ -165,8 +167,22 @@ public static class ModpackInstaller
                 Path.Combine(versionsRoot, info.MinecraftVersion));
 
             progress?.Report(("正在安装游戏本体", 0.55));
-            await VanillaInstaller.InstallAsync(info.MinecraftVersion, versionsRoot, null, ct)
+            Logger.Info($"[整合包] 开始安装原版 {info.MinecraftVersion}");
+
+            // 这里必须把进度透传下去。
+            // 之前传的是 null：原版要下载几百 MB，期间既没有进度也没有日志，
+            // 界面就停在解压之后一动不动，看起来完全像卡死。
+            var vanillaProgress = progress is null
+                ? null
+                : new Progress<(string step, double ratio)>(p =>
+                    progress.Report(p.ratio < 0
+                        ? (p.step, -1)
+                        : ($"原版：{p.step}", 0.55 + p.ratio * 0.2)));
+
+            await VanillaInstaller.InstallAsync(info.MinecraftVersion, versionsRoot, vanillaProgress, ct)
                 .ConfigureAwait(false);
+
+            Logger.Info($"[整合包] 原版 {info.MinecraftVersion} 安装完成");
 
             // 启动目标：有加载器就是加载器版本，否则是原版
             var launchSourceId = info.MinecraftVersion;
@@ -702,7 +718,13 @@ public static class ModpackInstaller
             items.Add(new DownloadItem { Url = url, TargetPath = target, Sha1 = file.Sha1, Size = file.Size });
         }
 
-        if (items.Count == 0) return;
+        if (items.Count == 0)
+        {
+            Logger.Info("[整合包] 没有需要下载的文件，跳过下载阶段");
+            return;
+        }
+
+        Logger.Info($"[整合包] 需要下载 {items.Count} 个文件（跳过 {total - items.Count} 个）");
 
         // 把内部下载器的进度转发出去。
         // 之前这里是「发一句『正在下载 90 个文件』然后闷头干」，
