@@ -310,7 +310,11 @@ public static class MicrosoftAuth
         }
 
         // userHash 必须从 XSTS 响应里取，XBL 响应里的 uhs 不能直接用于 Minecraft 登录
-        var uhs = xsts["DisplayClaims"]?["xui"]?[0]?["uhs"]?.GetValue<string>()
+        // 显式判空：xui 数组、首个元素或 uhs 字段任一缺失都要给出明确错误，
+        // 而不是让后面的字符串处理抛空引用。
+        var xui = xsts?["DisplayClaims"]?["xui"] as JsonArray;
+        var firstXui = xui is { Count: > 0 } ? xui[0] as JsonObject : null;
+        var uhs = firstXui?["uhs"]?.GetValue<string>()
                     ?? throw new AuthException("XSTS 返回数据缺少用户哈希");
 
         // 诊断信息只记录账号身份，<b>绝不能记录完整响应</b>。
@@ -318,7 +322,7 @@ public static class MicrosoftAuth
         // 用户导出诊断包时就会一起带出去。
         try
         {
-            var diagXuid = xsts["DisplayClaims"]?["xui"]?[0]?["xid"]?.GetValue<string>();
+            var diagXuid = xui is { Count: > 0 } ? xui[0]?["xid"]?.GetValue<string>() : null;
             Logger.Info($"[认证] XSTS 通过，XUID={diagXuid ?? "(未知)"}");
         }
         catch { }
@@ -659,6 +663,7 @@ public static class MicrosoftAuth
         try { return JsonNode.Parse(body); } catch { return null; }
     }
 }
+
 
 
 

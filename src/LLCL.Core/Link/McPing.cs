@@ -31,13 +31,8 @@ public static class McPing
             var start = Environment.TickCount64;
 
             // Handshake
-            var handshake = new MemoryStream();
-            WriteVarInt(handshake, 0x00);                                   // packet id
-            WriteVarInt(handshake, 765);                                    // protocol version (1.20.4)
-            WriteString(handshake, host);
-            WriteVarInt(handshake, port);
-            WriteVarInt(handshake, 1);                                      // next state: status
-            await _SendPacketAsync(stream, handshake.ToArray(), cts.Token).ConfigureAwait(false);
+            var handshake = BuildHandshake(host, port);
+            await _SendPacketAsync(stream, handshake, cts.Token).ConfigureAwait(false);
 
             // Status request
             await _SendPacketAsync(stream, [0x00], cts.Token).ConfigureAwait(false);
@@ -64,6 +59,40 @@ public static class McPing
                 Logger.Debug($"Ping {host}:{port} 失败: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// 构造握手包。抽成独立方法是为了能被单元测试直接验证字节布局。
+    /// <para>
+    /// 端口在协议里是<b>固定 2 字节无符号大端</b>，不是 varint。
+    /// 之前按 varint 写：25565 恰好编成 3 字节 ED C4 01，
+    /// 服务端把前两字节当端口、第三字节当成下一状态的 varint，侥幸能通；
+    /// 而局域网世界用的是随机高端口，varint 长度与内容都不对，
+    /// 握手直接失败——表现为「扫描永远找不到局域网世界」。
+    /// </para>
+    /// </summary>
+    internal static byte[] BuildHandshake(string host, int port)
+    {
+        var body = new MemoryStream();
+        WriteVarInt(body, 0x00);                // packet id：握手
+        WriteVarInt(body, 765);                 // 协议版本
+        WriteString(body, host);
+
+        body.WriteByte((byte)((port >> 8) & 0xFF));
+        body.WriteByte((byte)(port & 0xFF));
+
+        WriteVarInt(body, 1);                   // 下一状态：1 = 状态查询
+
+        var bodyBytes = body.ToArray();
+
+        var frame = new MemoryStream();
+        WriteVarInt(frame, bodyBytes.Length);
+        var frameBytes = frame.ToArray();
+
+        var result = new byte[frameBytes.Length + bodyBytes.Length];
+        frameBytes.CopyTo(result, 0);
+        bodyBytes.CopyTo(result, frameBytes.Length);
+        return result;
     }
 
     private static string _FlattenDescription(JsonNode? node)

@@ -13,8 +13,6 @@ namespace LLCL.Pages;
 /// <summary>首页：直接选择版本并启动。</summary>
 public sealed partial class HomePage : Page
 {
-    private bool _suppressSelection;
-
     public HomePage()
     {
         InitializeComponent();
@@ -454,6 +452,7 @@ public sealed partial class HomePage : Page
         MainWindow.Instance?.ShowVersionSettings(version);
     }
 }
+
 
 
 

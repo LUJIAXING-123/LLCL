@@ -465,6 +465,12 @@ public sealed partial class SettingsPage : Page
 
         panel.Children.Add(CreateToggle("强制走中继（关闭 P2P）", config.ForceRelay,
             v => config.ForceRelay = v));
+
+        // 默认开启。关掉会退回按跳数选路，中继通常抢先建立，
+        // 结果就是全程绕中继、更容易断。
+        panel.Children.Add(CreateToggle("优先选择低延迟路径（推荐）", config.LinkLatencyFirst,
+            v => config.LinkLatencyFirst = v));
+
         panel.Children.Add(CreateToggle("启用 IPv6", config.EnableIPv6, v => config.EnableIPv6 = v));
         panel.Children.Add(CreateToggle("自动检查并更新 EasyTier 内核", config.AutoUpdateEasyTier,
             v => config.AutoUpdateEasyTier = v));

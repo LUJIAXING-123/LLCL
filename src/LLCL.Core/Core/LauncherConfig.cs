@@ -202,6 +202,12 @@ public sealed class LauncherConfig
     /// <summary>启动时自动检查启动器更新。</summary>
     public bool AutoCheckUpdate { get; set; } = true;
 
+    /// <summary>
+    /// 按延迟而非跳数选路（对应 EasyTier 的 --latency-first）。
+    /// 默认开启。关闭后会优先选中继，表现为全程绕中继、更容易掉线。
+    /// </summary>
+    public bool LinkLatencyFirst { get; set; } = true;
+
     public string EasyTierVersion { get; set; } = string.Empty; // 空 = 自动（最新已下载）
     /// <summary>EasyTier 网络名 / 密钥前缀，用于区分房间。</summary>
     public string LobbyNetworkPrefix { get; set; } = "LLCLRoom";

@@ -13,14 +13,6 @@ namespace LLCL.Core.Diagnostics;
 /// </summary>
 public static class DiagnosticsExporter
 {
-    /// <summary>日志里出现这些键名时，值一律替换成 ***。</summary>
-    private static readonly string[] SecretKeys =
-    [
-        "access_token", "accessToken", "refresh_token", "refreshToken",
-        "AccessToken", "RefreshToken", "ClientToken", "password", "Password",
-        "Authorization", "Bearer"
-    ];
-
     /// <summary>
     /// 生成诊断包，返回文件路径。
     /// </summary>
@@ -163,33 +155,38 @@ public static class DiagnosticsExporter
     }
 
     /// <summary>
-    /// 把敏感值替换掉。匹配形如 <c>"access_token":"xxx"</c> 或 <c>access_token=xxx</c> 的片段，
-    /// 只保留键名，值统一成 ***。
+    /// 把敏感值替换掉，只保留键名，值统一成 ***。
+    /// <para>
+    /// 不用「精确键名列表」匹配：配置里实际存的是
+    /// <c>microsoftAccessToken</c> / <c>microsoftRefreshToken</c> 这类带前缀的名字，
+    /// 精确列表要么漏、要么得一直补。
+    /// 这里改成「键名里含 token / password / secret 就算敏感」，
+    /// 覆盖 access_token、AccessToken、microsoftRefreshToken、ClientToken、password 等。
+    /// </para>
+    /// <para>
+    /// 微软的 refresh token 是不透明字符串，不是 JWT，JWT 那条正则兜不住它，
+    /// 必须靠键名匹配。
+    /// </para>
     /// </summary>
     public static string Redact(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;
 
-        var result = text;
+        // 键名里含敏感词的 JSON 字符串值："任何含 token 的键" : "值"
+        var result = System.Text.RegularExpressions.Regex.Replace(
+            text,
+            "(\"[A-Za-z0-9_\\-]*(?:token|password|secret)[A-Za-z0-9_\\-]*\"\\s*:\\s*\")[^\"]*(\")",
+            "$1***$2",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
-        foreach (var key in SecretKeys)
-        {
-            // JSON 形式："key" : "value"
-            result = System.Text.RegularExpressions.Regex.Replace(
-                result,
-                $"(\"{System.Text.RegularExpressions.Regex.Escape(key)}\"\\s*:\\s*\")[^\"]*(\")",
-                "$1***$2",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        // 查询串或表单形式：key=value
+        result = System.Text.RegularExpressions.Regex.Replace(
+            result,
+            "([A-Za-z0-9_\\-]*(?:token|password|secret)[A-Za-z0-9_\\-]*=)[^&\\s;,\"]*",
+            "$1***",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
-            // 查询串或表单形式：key=value
-            result = System.Text.RegularExpressions.Regex.Replace(
-                result,
-                $"({System.Text.RegularExpressions.Regex.Escape(key)}=)[^&\\s;,\"]*",
-                "$1***",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        }
-
-        // JWT 本体：三段 base64 用点连接，出现即替换，避免日志里的令牌泄漏
+        // JWT 本体：三段 base64 用点连接，出现即替换（可能以其它键名或裸值出现）
         result = System.Text.RegularExpressions.Regex.Replace(
             result,
             "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}",

@@ -578,9 +578,6 @@ public sealed class LinkService : IAsyncDisposable
         }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
     }
 
-    /// <summary>转发链路自检的轮次计数。</summary>
-    private int _tunnelCheckTick;
-
     /// <summary>上一次的连通性指纹（peer IP + 连接代价），用于发现路径切换。</summary>
     private string _lastPeerSignature = string.Empty;
 
@@ -631,7 +628,7 @@ public sealed class LinkService : IAsyncDisposable
 
             Logger.Warn($"转发端口 {_tunnelLocalPort} 已失联，尝试重建");
 
-            // 重建：重新向内核申请转发，成功后替换本地端口并重新广播
+            // 重建：先向内核申请新转发
             var newPort = await _core.AddPortForwardAsync(RoomCode.HostIp, _joinedPort, CancellationToken.None)
                 .ConfigureAwait(false);
 
@@ -645,6 +642,31 @@ public sealed class LinkService : IAsyncDisposable
                 Logger.Warn($"重建端口转发失败（连续 {_rebuildFailures} 次），联机可能已中断");
                 return;
             }
+
+            // 必须验证新端口真的能用，再对外宣称已恢复。
+            // 之前拿到端口就直接置 TunnelReachable = true，
+            // 新规则可能根本没生效，界面却显示「正常」，
+            // 玩家接着进游戏还是连不上。
+            var verified = await _ProbeTunnelAsync(newPort, TimeSpan.FromSeconds(4), CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (!verified)
+            {
+                _rebuildFailures++;
+                _lastRebuildTick = Environment.TickCount64;
+
+                // 新端口不通就把旧规则也收掉，避免转发规则在核心里越积越多
+                _core.RemovePortForward(RoomCode.HostIp, _joinedPort, newPort);
+
+                Status = Status with { TunnelReachable = false };
+                try { OnStatusUpdated?.Invoke(Status); } catch { }
+                Logger.Warn($"重建后的端口 {newPort} 仍不可达（连续 {_rebuildFailures} 次）");
+                return;
+            }
+
+            // 旧的转发规则要显式移除。
+            // EasyTier 的 port-forward 只增不减，反复重建会在核心里累积一堆死端口。
+            _core.RemovePortForward(RoomCode.HostIp, _joinedPort, _tunnelLocalPort);
 
             _rebuildFailures = 0;
             _tunnelLocalPort = newPort;
@@ -664,7 +686,7 @@ public sealed class LinkService : IAsyncDisposable
 
             Status = Status with { TunnelReachable = true };
             try { OnStatusUpdated?.Invoke(Status); } catch { }
-            Logger.Info($"端口转发已重建：{newPort}");
+            Logger.Info($"端口转发已重建并验证可用：{newPort}");
         }
         catch (Exception ex)
         {
@@ -680,6 +702,14 @@ public sealed class LinkService : IAsyncDisposable
         // 防止事件与定时器守护同时触发，重复重建
         if (Interlocked.Exchange(ref _recovering, 1) == 1) return;
 
+        // 记录本次重连的身份：房间码与是否房主。
+        // 1.5 秒的延迟里用户完全可能已经点了「离开」，
+        // 那时 IsHost / CurrentRoomCode 都被 CleanupInternal 清空，
+        // 若无条件继续重建，会拉起刚被杀掉的内核、甚至拿空房间码去加入，
+        // 弹一句「房间码无效」——这正是「崩溃后点离开，房间又自己回来了」。
+        var wasHost = IsHost;
+        var roomCode = _joinedCode;
+
         _SetState(LinkState.Error, "联机内核已退出，正在尝试重连…");
         _ = Task.Run(async () =>
         {
@@ -688,10 +718,23 @@ public sealed class LinkService : IAsyncDisposable
                 // 给内核一点时间被系统完全回收
                 await Task.Delay(1500).ConfigureAwait(false);
 
-                var ok = IsHost
+                // 延迟结束后重新校验，任何一条不满足就放弃自动重连
+                if (_disposed || State is LinkState.Idle or LinkState.Leaving)
+                {
+                    Logger.Info("用户已离开房间，取消自动重连");
+                    return;
+                }
+
+                if (!wasHost && string.IsNullOrWhiteSpace(roomCode))
+                {
+                    Logger.Warn("没有可用的房间码，取消自动重连");
+                    return;
+                }
+
+                var ok = wasHost
                     ? await CreateRoomAsync(DisplayName, _joinedPort, CancellationToken.None)
                         .ConfigureAwait(false)
-                    : await JoinRoomAsync(_joinedCode ?? string.Empty, DisplayName, null,
+                    : await JoinRoomAsync(roomCode!, DisplayName, null,
                         CancellationToken.None).ConfigureAwait(false);
 
                 Logger.Info(ok ? "联机会话已自动重建" : "联机会话自动重建失败");
@@ -831,7 +874,6 @@ public sealed class LinkService : IAsyncDisposable
 
         // 转发端口与重连标记一并复位，否则下一次加入会沿用上一个房间的状态
         _tunnelLocalPort = 0;
-        _tunnelCheckTick = 0;
         _lastPeerSignature = string.Empty;
         _probeDue = false;
         _lastProbeTick = 0;
@@ -977,5 +1019,6 @@ public sealed class TcpForwarder : IDisposable
         Stop();
     }
 }
+
 
 

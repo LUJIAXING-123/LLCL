@@ -1479,8 +1479,6 @@ public sealed partial class DownloadPage : Page
     /// </summary>
     private const int ResourcePageSize = 40;
 
-    /// <summary>是否正在加载，仅用于进度条显示，不再用来丢弃新请求。</summary>
-    private bool _loadingMore;
 
     /// <summary>记录本次搜索中哪个源没有返回结果，显示在状态文字里。</summary>
     private string? _sourceNote;
@@ -1534,7 +1532,6 @@ public sealed partial class DownloadPage : Page
     {
         if (seq == 0) seq = ++_searchSeq;
 
-        _loadingMore = true;
         SelectedText.Text = $"正在加载第 {page} 页…";
         Dispatch(() => LoadMoreProgress.Visibility = Visibility.Visible);
 
@@ -1600,7 +1597,6 @@ public sealed partial class DownloadPage : Page
         {
             if (seq == _searchSeq)
             {
-                _loadingMore = false;
                 Dispatch(() => LoadMoreProgress.Visibility = Visibility.Collapsed);
             }
         }
@@ -2591,6 +2587,7 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
 
 
 

@@ -48,6 +48,19 @@ public class DiagnosticsRedactTests
         Assert.Contains("***JWT***", result);
     }
 
+    [Theory]
+    // 配置里实际使用的键名带 microsoft 前缀，之前按精确键名匹配会漏掉
+    [InlineData("{\"microsoftAccessToken\":\"M.C123_ABC\"}", "M.C123_ABC")]
+    [InlineData("{\"microsoftRefreshToken\":\"M.C456_DEF\"}", "M.C456_DEF")]
+    [InlineData("{\"microsoftRefreshToken\":\"opaque-refresh-value\"}", "opaque-refresh-value")]
+    public void 微软令牌不能出现在诊断包里(string input, string secret)
+    {
+        var result = DiagnosticsExporter.Redact(input);
+
+        Assert.DoesNotContain(secret, result);
+        Assert.Contains("***", result);
+    }
+
     [Fact]
     public void 普通文本不受影响()
     {

@@ -284,6 +284,22 @@ public sealed class EasyTierCore : IDisposable
 
         if (!LauncherConfig.Current.EnableIPv6) args.Add("--disable-ipv6");
         if (!LauncherConfig.Current.AutoPunchSymmetricNat) args.Add("--disable-sym-hole-punching");
+
+        // 按延迟选路，而不是按跳数。
+        //
+        // 不加这个参数时 EasyTier 用 LeastHop：中继服务器本身也是一个「直连 peer」，
+        // 经中继和 P2P 直连在它眼里都是 1 跳，谁先建好就用谁。
+        // 中继服务器 7×24 在线、连接早就在，P2P 打洞要协商、慢半拍，
+        // 于是流量永远走中继，P2P 即使后来打通也接管不了——这正对应
+        // 「LLCL 几乎全程走中继、比 PCL 掉线频繁」的实测现象。
+        //
+        // 加上它之后走 LeastCost：P2P 直连延迟明显低于绕中继，一建立就自动接管，
+        // 中继退为备用。PCL 的 LinkLatencyFirstMode 默认也是 true。
+        //
+        // 注意：该参数与 --p2p-only 互斥（EasyTier 内部用 p2p_only 覆盖 latency_first），
+        // 本项目没有使用 --p2p-only，所以直接加即可生效。
+        if (LauncherConfig.Current.LinkLatencyFirst) args.Add("--latency-first");
+
         if (LauncherConfig.Current.ForceRelay)
         {
             args.Add("--disable-p2p");
@@ -372,6 +388,11 @@ public sealed class EasyTierCore : IDisposable
 
             // 内核自身日志也写入启动器日志，便于事后排查
             Logger.Debug($"[EasyTier] {line}");
+
+            // 转发给上层：LinkService 用它做路径事件的提前信号，
+            // 界面也可以展示内核输出。之前这个事件从未被触发过，
+            // 等于订阅方永远收不到内核日志。
+            try { OnLog?.Invoke(line); } catch { }
         }
 
         _process.OutputDataReceived += (_, e) => { if (e.Data is not null) Capture(e.Data); };
@@ -845,6 +866,56 @@ public sealed class EasyTierCore : IDisposable
         // TCP 转发不可用时，广播出去的端口是死的，游戏连接会被重置。
         // 返回 0 让上层直接报错，而不是让用户对着一个连不上的世界反复尝试。
         return tcpOk ? localPort : 0;
+    }
+
+    /// <summary>
+    /// 移除一条已建立的端口转发规则（尽力而为，失败只记日志）。
+    /// <para>
+    /// port-forward 在核心里是只增不减的：反复重建而不移除，
+    /// 会让规则列表越积越长，旧端口一直占着监听，干扰后续连接。
+    /// </para>
+    /// </summary>
+    public void RemovePortForward(string targetIp, int targetPort, int localPort)
+    {
+        if (localPort <= 0) return;
+
+        var cliExe = Path.Combine(InstallDir, "easytier-cli.exe");
+        if (!File.Exists(cliExe)) return;
+
+        foreach (var protocol in new[] { "tcp", "udp" })
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = cliExe,
+                    WorkingDirectory = InstallDir,
+                    Arguments = $"--rpc-portal 127.0.0.1:{_rpcPort} port-forward remove " +
+                                $"{protocol} 127.0.0.1:{localPort} {targetIp}:{targetPort}",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+
+                using var cli = Process.Start(psi);
+                if (cli is null) continue;
+
+                // 移除是尽力操作，给个短超时即可，卡住就杀掉
+                if (!cli.WaitForExit(3000))
+                {
+                    try { cli.Kill(entireProcessTree: true); } catch { }
+                }
+
+                Logger.Debug($"已请求移除端口转发 ({protocol}) 127.0.0.1:{localPort}");
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"移除端口转发失败 ({protocol}): {ex.Message}");
+            }
+        }
     }
 
     public void Stop()

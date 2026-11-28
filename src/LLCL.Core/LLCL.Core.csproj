@@ -28,7 +28,13 @@
     </Target>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" />
+        <!--
+          已移除 Microsoft.Data.Sqlite。
+          早期打算把 mcmod.buf 解成 SQLite 建库，后来改成直接解析 protobuf
+          （见 Resources/ModNameTranslation.cs），代码里再无任何 SQLite 调用。
+          留着它只会带进传输依赖 SQLitePCLRaw 的已知高危漏洞（NU1903），
+          并让安装包凭空变大。
+        -->
         <PackageReference Include="SharpZipLib" Version="1.4.2" />
     </ItemGroup>
 
@@ -48,6 +54,12 @@
         <EmbeddedResource Include="Assets\mcmod.buf" LogicalName="LLCL.Core.mcmod.buf" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- 允许测试项目验证内部实现：握手包字节布局、脱敏正则等 -->
+        <InternalsVisibleTo Include="LLCL.Core.Tests" />
+    </ItemGroup>
+
     <Import Project="$(_LlclRepoRoot)build\Version.targets" />
 </Project>
+
 

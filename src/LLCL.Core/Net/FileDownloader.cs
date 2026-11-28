@@ -526,9 +526,20 @@ public sealed class FileDownloader
         if (dir is not null) Directory.CreateDirectory(dir);
 
         // 断点续传：从 .part 文件继续。
-        // 注意：只在已知期望大小时信任 .part，否则残留的残缺文件会导致无限续传。
+        //
+        // 只有「已知期望大小」时才敢信任 .part：
+        // 大小未知时 existing > item.Size 恒为 false（item.Size 是 0 或负数），
+        // 一个残缺的 .part 会被当成续传基点，服务器返回 206 把后半段接上去，
+        // 最后得到一个长度不对、校验也过不了的坏文件。
         var partPath = item.TargetPath + ".part";
         var existing = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+
+        if (existing > 0 && item.Size <= 0)
+        {
+            Logger.Debug($"大小未知，丢弃可能残缺的临时文件 {Path.GetFileName(partPath)}");
+            _TryDelete(partPath);
+            existing = 0;
+        }
 
         // .part 超过期望大小说明它来自另一次不同的下载，直接丢弃
         if (existing > 0 && item.Size > 0 && existing > item.Size)
@@ -552,6 +563,19 @@ public sealed class FileDownloader
         long startOffset = 0;
         if (resp.StatusCode == System.Net.HttpStatusCode.PartialContent && existing > 0)
         {
+            // 必须核对服务器实际返回的起点。
+            // 服务器可能忽略我们请求的 Range、或返回一段不匹配的范围；
+            // 之前直接按 existing 追加，起点不一致时会拼出一个长度正确但内容错乱的文件，
+            // 而且只有带 SHA1 的条目才能事后发现。
+            var rangeStart = resp.Content.Headers.ContentRange?.From;
+            if (rangeStart is { } from && from != existing)
+            {
+                Logger.Warn($"续传范围不匹配（请求 {existing}，返回 {from}），改为从头下载 " +
+                            $"{Path.GetFileName(item.TargetPath)}");
+                _TryDelete(partPath);
+                return; // 交给上层重试，本次不再追加
+            }
+
             startOffset = existing;
             Logger.Debug($"断点续传 {Path.GetFileName(item.TargetPath)} 从 {existing} 字节继续");
         }
