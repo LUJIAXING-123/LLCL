@@ -347,6 +347,8 @@ public sealed partial class DownloadPage : Page
             "shader" => "搜索并选择一个光影",
             _ => "选择一个游戏版本"
         };
+
+        UpdateInstallButtonState();
     }
 
     #endregion
@@ -422,7 +424,7 @@ public sealed partial class DownloadPage : Page
         if (VersionList.SelectedItem is not VersionItem item) return;
         _selectedVersion = item.Id;
         SelectedText.Text = $"将安装 {item.Id}";
-        InstallButton.IsEnabled = !_busy;
+        UpdateInstallButtonState();
         DetailButton.IsEnabled = Directory.Exists(Path.Combine(Paths.VersionsDir, item.Id));
     }
 
@@ -459,7 +461,7 @@ public sealed partial class DownloadPage : Page
 
         LoaderVersionList.ItemsSource = null;
         LoaderSummary.Text = "正在查询加载器版本…";
-        InstallLoaderButton.IsEnabled = false;
+        UpdateInstallButtonState();
 
         try
         {
@@ -496,8 +498,9 @@ public sealed partial class DownloadPage : Page
         LoaderSummary.Text = versions.Count == 0
             ? $"未找到适用于 {mc} 的 {CurrentLoaderName()} 版本"
             : $"{CurrentLoaderName()} · {mc} · 共 {versions.Count} 个可用版本";
-        InstallLoaderButton.IsEnabled = versions.Count > 0;
+        InstallButton.IsEnabled = versions.Count > 0;
         UpdateLoaderNote(mc);
+        UpdateInstallButtonState();
     }
 
     /// <summary>
@@ -635,7 +638,7 @@ public sealed partial class DownloadPage : Page
         {
             LoaderVersionList.ItemsSource = null;
             LoaderSummary.Text = "没有匹配的游戏版本，换个关键词或筛选条件试试";
-            InstallLoaderButton.IsEnabled = false;
+            InstallButton.IsEnabled = false;
         }
     }
 
@@ -709,7 +712,7 @@ public sealed partial class DownloadPage : Page
 
                     if (!installedMc)
                     {
-                        ProgressText.Text = "正在下载原版游戏…";
+                        TaskStatusText.Text = "正在下载原版游戏…";
                         await VanillaInstaller.InstallAsync(mc, Paths.VersionsDir, progress, token);
                         tempVanilla = true;
                     }
@@ -720,24 +723,24 @@ public sealed partial class DownloadPage : Page
                     // 仅当原版是本次临时安装、且加载器版本确认已自包含时才删除
                     if (tempVanilla)
                     {
-                        ProgressText.Text = "清理临时原版…";
+                        TaskStatusText.Text = "清理临时原版…";
                         DeleteVanillaIfRedundant(mcDir, mc, newId);
                     }
                 }, cts.Token, mc);
 
-            ProgressText.Text = $"✓ {newId} 安装完成";
+            TaskStatusText.Text = $"✓ {newId} 安装完成";
             SelectedText.Text = $"已安装 {newId}";
             _selectedVersion = newId;
             DetailButton.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
-            ProgressText.Text = "已取消并清理临时文件";
+            TaskStatusText.Text = "已取消并清理临时文件";
         }
         catch (Exception ex)
         {
             Logger.Error(ex, $"安装加载器失败 {mc} {loaderVersion}");
-            ProgressText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
         }
         finally
         {
@@ -775,7 +778,7 @@ public sealed partial class DownloadPage : Page
         };
 
         SelectedText.Text = $"已选择：{card.Name}";
-        InstallButton.IsEnabled = !_busy;
+        UpdateInstallButtonState();
     }
 
     private void ResourceList_ItemClick(object sender, ItemClickEventArgs e)
@@ -1848,23 +1851,23 @@ public sealed partial class DownloadPage : Page
             if (finalState == DownloadState.Canceled)
             {
                 // 用户取消是正常行为，不该报成功也不该报失败
-                ProgressText.Text = "已取消整合包安装";
+                TaskStatusText.Text = "已取消整合包安装";
                 return;
             }
 
-            ProgressText.Text = $"✓ 整合包已安装为版本「{instanceId}」，可在首页启动";
+            TaskStatusText.Text = $"✓ 整合包已安装为版本「{instanceId}」，可在首页启动";
 
             // 触发版本列表刷新，让首页与左侧列表立即看到新实例
             VersionManager.NotifyChanged();
         }
         catch (OperationCanceledException)
         {
-            ProgressText.Text = "已取消整合包安装";
+            TaskStatusText.Text = "已取消整合包安装";
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "安装整合包失败");
-            ProgressText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
         }
         finally
         {
@@ -1876,14 +1879,26 @@ public sealed partial class DownloadPage : Page
 
     #region 安装 / 下载
 
+    /// <summary>
+    /// 底部「下载并安装」按钮。按当前分类分发到对应流程：
+    /// 加载器页装加载器，资源页装资源，原版页装原版。
+    /// </summary>
     private void Install_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
 
-        if (_section is "mod" or "modpack" or "resourcepack" or "shader")
-            _ = InstallResourceAsync();
-        else if (_selectedVersion is not null)
-            _ = InstallVanillaAsync();
+        switch (_section)
+        {
+            case "loader":
+                InstallLoader_Click(sender, e);
+                break;
+            case "mod" or "modpack" or "resourcepack" or "shader":
+                _ = InstallResourceAsync();
+                break;
+            default:
+                if (_selectedVersion is not null) _ = InstallVanillaAsync();
+                break;
+        }
     }
 
     private async Task InstallVanillaAsync()
@@ -1904,17 +1919,17 @@ public sealed partial class DownloadPage : Page
             LauncherConfig.Current.LastInstance = _selectedVersion;
             LauncherConfig.Current.Save();
 
-            ProgressText.Text = $"✓ {_selectedVersion} 安装完成";
+            TaskStatusText.Text = $"✓ {_selectedVersion} 安装完成";
             DetailButton.IsEnabled = true;
         }
         catch (OperationCanceledException)
         {
-            ProgressText.Text = "已取消并清理临时文件";
+            TaskStatusText.Text = "已取消并清理临时文件";
         }
         catch (Exception ex)
         {
             Logger.Error(ex, $"安装 {_selectedVersion} 失败");
-            ProgressText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            TaskStatusText.Text = "安装失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
         }
         finally
         {
@@ -2021,7 +2036,7 @@ public sealed partial class DownloadPage : Page
 
             if (_resourceFiles.Count == 0)
             {
-                ProgressText.Text = "没有找到可下载的文件";
+                TaskStatusText.Text = "没有找到可下载的文件";
                 return;
             }
 
@@ -2034,16 +2049,16 @@ public sealed partial class DownloadPage : Page
                     await ResourceService.DownloadToVersionAsync(file, targetVersion, type, progress, token);
                 }, targetVersion: targetVersion);
 
-            ProgressText.Text = $"✓ 已下载 {file.FileName} 到 {targetVersion}";
+            TaskStatusText.Text = $"✓ 已下载 {file.FileName} 到 {targetVersion}";
         }
         catch (OperationCanceledException)
         {
-            ProgressText.Text = "已取消并清理临时文件";
+            TaskStatusText.Text = "已取消并清理临时文件";
         }
         catch (Exception ex)
         {
             Logger.Error(ex, "下载社区资源失败");
-            ProgressText.Text = "下载失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
+            TaskStatusText.Text = "下载失败：" + LLCL.Core.Link.FriendlyError.ToText(ex);
         }
         finally
         {
@@ -2122,7 +2137,7 @@ public sealed partial class DownloadPage : Page
             CancelButton.Visibility = Visibility.Visible;
             PauseButton.Visibility = Visibility.Visible;
             PauseButton.Content = task.State == DownloadState.Paused ? "继续" : "暂停";
-            ProgressText.Text = task.ProgressText + "（进度见「下载任务」页）";
+            TaskStatusText.Text = task.ProgressText;
         }
     });
 
@@ -2167,31 +2182,53 @@ public sealed partial class DownloadPage : Page
     }
 
     /// <summary>
-    /// 把界面底部进度条同步到队列中真实运行的任务。
-    /// 这样从其它页面切回来时，进度不会归零或消失。
+    /// 根据队列中真实运行的任务，同步底部的按钮状态。
+    /// <para>
+    /// 这里<b>绝不能</b>去改 _busy。_busy 表示「本页有一个安装流程正卡在 await 上」，
+    /// 只能由 BeginBusy / EndBusy 成对维护。之前在这里设 _busy = true，
+    /// 但任务被取消或自行结束时代码不会再走 EndBusy，_busy 就永久停在 true，
+    /// 之后 Install_Click 的 if (_busy) return 会把所有下载入口全部挡死——
+    /// 表现就是取消一次之后，原版和加载器的按钮都点不动了。
+    /// </para>
     /// </summary>
     private void SyncActiveProgress()
     {
         var active = DownloadQueue.Tasks.FirstOrDefault(t =>
             t.State is DownloadState.Running or DownloadState.Paused);
 
-        // 队列里暂时没有运行中的任务，但界面刚发起下载（RunAsync 还没入队）：
-        // 此时绝不能调用 EndBusy()，否则会把 BeginBusy 刚创建的 _cts 置空，
-        // 导致后续 _cts!.Token 抛出 NullReferenceException。
         if (active is null)
         {
-            if (!_busy) return;
-            // 仍处于忙碌状态：保持进度条可见，等任务真正入队后再由进度回调接管
+            // 任务都结束了：把底部按钮恢复成「空闲」样子。
+            // 只有本页自己没在跑安装流程时才动按钮，避免和 InstallResourceAsync
+            // 的 finally 抢状态。
+            if (_busy) return;
+
+            CancelButton.Visibility = Visibility.Collapsed;
+            PauseButton.Visibility = Visibility.Collapsed;
+            InstallButton.IsEnabled = CanInstallCurrentSection();
             return;
         }
 
-        _busy = true;
         CancelButton.Visibility = Visibility.Visible;
         PauseButton.Visibility = Visibility.Visible;
-
         PauseButton.Content = active.State == DownloadState.Paused ? "继续" : "暂停";
-        ProgressText.Text = active.ProgressText;
         InstallButton.IsEnabled = false;
+    }
+
+    /// <summary>当前分类下「下载并安装」按钮是否该可用。</summary>
+    private bool CanInstallCurrentSection() => _section switch
+    {
+        "loader" => SelectedMcVersion() is not null && SelectedLoaderVersion() is not null,
+        "mod" or "modpack" or "resourcepack" or "shader" => _selectedResource is not null,
+        "tasks" => false,
+        _ => _selectedVersion is not null
+    };
+
+    /// <summary>按当前选择刷新底部安装按钮。安装进行中一律置灰。</summary>
+    private void UpdateInstallButtonState()
+    {
+        if (InstallButton is null) return;
+        InstallButton.IsEnabled = !_busy && CanInstallCurrentSection();
     }
 
     private void PauseAll_Click(object sender, RoutedEventArgs e)
@@ -2240,7 +2277,7 @@ public sealed partial class DownloadPage : Page
         DownloadQueue.CancelAndRemove(id);
         RefreshTasks();
 
-        ProgressText.Text = wasRunning
+        TaskStatusText.Text = wasRunning
             ? $"已取消「{task.Title}」"
             : $"已从列表移除「{task.Title}」";
     }
@@ -2271,12 +2308,15 @@ public sealed partial class DownloadPage : Page
     private void EndBusy()
     {
         _busy = false;
-        InstallButton.IsEnabled = true;
         CancelButton.Visibility = Visibility.Collapsed;
         PauseButton.Visibility = Visibility.Collapsed;
 
         _cts?.Dispose();
         _cts = null;
+
+        // 按钮可用性由当前选择决定，不再无条件置 true：
+        // 取消之后如果当前没有选中任何项，直接置 true 会让用户点了个空操作。
+        UpdateInstallButtonState();
 
         // 任务列表可能还有别的任务在跑，按真实状态同步按钮
         RefreshTasks();
@@ -2290,7 +2330,7 @@ public sealed partial class DownloadPage : Page
             // 约定：ratio < 0 表示该阶段没有可量化的进度（例如运行 Forge 安装器）。
             var indeterminate = p.ratio < 0;
 
-            ProgressText.Text = p.step;
+            TaskStatusText.Text = p.step;
 
             DownloadQueue.SetIndeterminate(indeterminate ? p.step : null);
         });
@@ -2305,13 +2345,13 @@ public sealed partial class DownloadPage : Page
         {
             DownloadQueue.Resume(task.Id);
             PauseButton.Content = "暂停";
-            ProgressText.Text = "已继续下载";
+            TaskStatusText.Text = "已继续下载";
         }
         else
         {
             DownloadQueue.Pause(task.Id);
             PauseButton.Content = "继续";
-            ProgressText.Text = "已暂停下载，点击“继续”恢复";
+            TaskStatusText.Text = "已暂停下载，点击“继续”恢复";
         }
     }
 
@@ -2320,7 +2360,7 @@ public sealed partial class DownloadPage : Page
         // 取消当前所有未完成的下载，只清理各自的临时文件，不做版本级删除。
         _cts?.Cancel();
         DownloadQueue.Cancel();
-        ProgressText.Text = "已取消下载";
+        TaskStatusText.Text = "已取消下载";
     }
 
     private void SourceSettings_Click(object sender, RoutedEventArgs e) => MainWindow.Instance?.Navigate("settings");
@@ -2358,6 +2398,9 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
+
+
 
 
 

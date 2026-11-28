@@ -219,13 +219,11 @@
                     </Grid>
 
                     <Border Grid.Row="4" Style="{StaticResource CardStyle}">
-                        <StackPanel Spacing="10">
+                        <StackPanel Spacing="6">
                             <TextBlock x:Name="LoaderSummary" Style="{StaticResource SubHeaderTextStyle}"
                                        TextWrapping="Wrap" />
                             <TextBlock x:Name="LoaderNote" FontSize="12" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <Button x:Name="InstallLoaderButton" Content="下载并安装"
-                                    Style="{StaticResource AccentButtonStyle}" Click="InstallLoader_Click" />
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -426,6 +424,7 @@
                 <Grid x:Name="PanelTasks" RowSpacing="10" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
@@ -442,7 +441,11 @@
                         </StackPanel>
                     </Grid>
 
-                    <ListView Grid.Row="1" x:Name="TaskList" SelectionMode="None">
+                    <!-- 全局状态行：安装流程的每一步提示都显示在这里 -->
+                    <TextBlock Grid.Row="1" x:Name="TaskStatusText" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                    <ListView Grid.Row="2" x:Name="TaskList" SelectionMode="None">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:TaskCard">
                                 <Border Style="{StaticResource CardStyle}" Margin="0,0,0,8" Padding="12">
@@ -499,12 +502,9 @@
                     </StackPanel>
                 </Grid>
                 <!--
-                  底部只保留提示文字与操作按钮。
-                  进度统一由「下载任务」页展示：这里有下载在跑时切过去就能看到进度条，
-                  两处同时显示同一份进度只会让状态更难对齐。
+                  底部只放当前选择与操作按钮，不放任何进度相关内容：
+                  进度、速度、阶段统一由「下载任务」页展示，避免两处状态各说各话。
                 -->
-                <TextBlock x:Name="ProgressText" FontSize="12" TextWrapping="Wrap"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
         </Border>
     </Grid>

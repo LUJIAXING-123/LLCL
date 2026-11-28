@@ -158,6 +158,7 @@ public static class ModpackInstaller
 
             // 启动目标：有加载器就是加载器版本，否则是原版
             var launchSourceId = info.MinecraftVersion;
+            string? createdLoaderId = null;
 
             if (info.Loader is { } kind && !string.IsNullOrWhiteSpace(info.LoaderVersion))
             {
@@ -178,6 +179,8 @@ public static class ModpackInstaller
 
                 launchSourceId = await LoaderInstaller.InstallAsync(kind, info.MinecraftVersion,
                     info.LoaderVersion, loaderProgress, ct).ConfigureAwait(false);
+
+                createdLoaderId = launchSourceId;
             }
 
             // ---------- 4. 为实例生成自己的版本文件 ----------
@@ -187,6 +190,14 @@ public static class ModpackInstaller
             // 让实例成为可独立启动的完整版本。
             progress?.Report(("正在生成版本文件", 0.9));
             CreateInstanceVersion(instanceId, launchSourceId, versionsRoot);
+
+            // ---------- 4.5 清掉中间产物 ----------
+            // 安装过程会先后产生「原版」「加载器」「实例」三个版本目录。
+            // 实例已经是自包含的（自己的 json + jar），中间的加载器目录留着只会
+            // 让版本列表里多出一个跟整合包无关的条目，用户也分不清该启动哪个。
+            // 原版目录要保留：实例 json 里的 inheritsFrom 仍指向它。
+            if (createdLoaderId is not null)
+                DeleteIntermediateLoaderVersion(createdLoaderId, instanceId, versionsRoot);
         }
         catch (OperationCanceledException)
         {
@@ -294,6 +305,60 @@ public static class ModpackInstaller
         catch (Exception ex)
         {
             Logger.Warn($"[整合包] 生成实例版本文件失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 删除整合包安装过程中生成的中间加载器版本目录。
+    /// <para>
+    /// 只删中间那一个：实例目录已经复制了它的 json 与 jar，自身可独立启动。
+    /// 原版目录不动——实例 json 的 inheritsFrom 仍指向它。
+    /// 有任何其他版本以它为父版本时也跳过，避免把别人依赖的目录删掉。
+    /// </para>
+    /// </summary>
+    private static void DeleteIntermediateLoaderVersion(string loaderId, string instanceId,
+        string versionsRoot)
+    {
+        try
+        {
+            var dir = Path.Combine(versionsRoot, loaderId);
+
+            // 实例就是它、或目录不存在，都不用处理
+            if (string.Equals(loaderId, instanceId, StringComparison.OrdinalIgnoreCase)) return;
+            if (!Directory.Exists(dir)) return;
+
+            // 检查是否还有别的版本依赖它
+            foreach (var other in Directory.GetDirectories(versionsRoot))
+            {
+                var otherId = Path.GetFileName(other);
+                if (string.Equals(otherId, loaderId, StringComparison.OrdinalIgnoreCase)) continue;
+
+                var jsonPath = Path.Combine(other, otherId + ".json");
+                if (!File.Exists(jsonPath)) continue;
+
+                try
+                {
+                    var json = JsonNode.Parse(File.ReadAllText(jsonPath));
+                    var parent = json?["inheritsFrom"]?.GetValue<string>();
+
+                    if (string.Equals(parent, loaderId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Logger.Info($"[整合包] 保留中间版本 {loaderId}：{otherId} 依赖它");
+                        return;
+                    }
+                }
+                catch
+                {
+                    // 解析失败的条目忽略
+                }
+            }
+
+            Directory.Delete(dir, true);
+            Logger.Info($"[整合包] 已清理中间加载器版本 {loaderId}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[整合包] 清理中间版本 {loaderId} 失败: {ex.Message}");
         }
     }
 
