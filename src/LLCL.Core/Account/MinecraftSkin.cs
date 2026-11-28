@@ -16,8 +16,13 @@ public static class MinecraftSkin
 {
     private const string MojangProfileUrl = "https://sessionserver.mojang.com/session/minecraft/profile/";
 
-    /// <summary>皮肤字节缓存，避免每次切回首页都重新下载。</summary>
-    private static readonly Dictionary<string, byte[]?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// 皮肤字节缓存，避免每次切回首页都重新下载。
+    /// 用 ConcurrentDictionary：多账号头像会并发加载，
+    /// 普通 Dictionary 并发读写会抛异常或损坏内部结构。
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]?> Cache =
+        new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// 取得指定 UUID 的皮肤贴图 PNG。

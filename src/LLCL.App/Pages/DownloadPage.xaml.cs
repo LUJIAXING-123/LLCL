@@ -251,7 +251,8 @@ public sealed partial class DownloadPage : Page
         public DateTime Expire { get; init; }
     }
 
-    private readonly Dictionary<ResourceType, ResourceCacheEntry> _resourceCache = new();
+    // 并发字典：预热任务在线程池写，界面线程同时读，普通 Dictionary 不安全
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ResourceType, ResourceCacheEntry> _resourceCache = new();
 
     #endregion
 
@@ -572,7 +573,8 @@ public sealed partial class DownloadPage : Page
         }
     }
 
-    private readonly Dictionary<(LoaderInstaller.Kind, string), List<LoaderVersionInfo>> _loaderCache = new();
+    // 同上：预加载器版本在线程池写，界面线程读
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(LoaderInstaller.Kind, string), List<LoaderVersionInfo>> _loaderCache = new();
 
     private void UpdateLoaderNote(string mc)
     {
@@ -1302,7 +1304,9 @@ public sealed partial class DownloadPage : Page
 
         try
         {
-            await DownloadQueue.RunAsync(
+            // RunAsync 取消时不会抛异常，而是返回 Canceled。
+            // 之前丢弃返回值无条件报成功，取消后界面仍显示「已安装」。
+            var finalState = await DownloadQueue.RunAsync(
                 $"安装整合包 {modpackName}", DownloadTaskKind.Resource,
                 async (downloader, token) =>
                 {
@@ -1325,6 +1329,12 @@ public sealed partial class DownloadPage : Page
                 },
                 cts.Token,
                 instanceId);
+
+            if (finalState == DownloadState.Canceled)
+            {
+                DetailStatus.Text = "已取消安装";
+                return;
+            }
 
             DetailStatus.Text = $"整合包已安装为版本「{instanceId}」，可在首页启动";
             _selectedVersion = instanceId;
@@ -2205,7 +2215,8 @@ public sealed partial class DownloadPage : Page
             CancelButton.Visibility = Visibility.Visible;
             PauseButton.Visibility = Visibility.Visible;
             PauseButton.Content = task.State == DownloadState.Paused ? "继续" : "暂停";
-            SetStatus(task.ProgressText);
+            // 不要在这里写日志：这个回调每 500ms 触发一次，
+            // 写日志会把「339.2 MB / 339.2 MB」这类重复行刷到几 MB。
         }
     });
 
@@ -2403,12 +2414,13 @@ public sealed partial class DownloadPage : Page
     private IProgress<(string step, double ratio)> MakeProgress() =>
         new Progress<(string step, double ratio)>(p =>
         {
-            // 页面底部不再有进度条，进度只显示在「下载任务」页。
-            // 这里只负责两件事：更新提示文字，以及把「无量化进度」状态同步给任务卡。
-            // 约定：ratio < 0 表示该阶段没有可量化的进度（例如运行 Forge 安装器）。
+            // 这个回调每秒会被调用好几次（下载器按 500ms 上报），
+            // 这里<b>不要</b>写日志：之前误把状态行改成 SetStatus 后，
+            // 日志被「339.2 MB / 339.2 MB」这类重复行刷到几 MB，
+            // 既拖慢界面也把真正有用的信息淹没了。
+            // 只做一件事：把「无量化进度」状态同步给任务卡。
+            // 约定：ratio < 0 表示该阶段没有进度可言（例如运行 Forge 安装器）。
             var indeterminate = p.ratio < 0;
-
-            SetStatus(p.step);
 
             DownloadQueue.SetIndeterminate(indeterminate ? p.step : null);
         });
@@ -2476,6 +2488,7 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
 
 
 

@@ -896,20 +896,26 @@ public static class LoaderInstaller
                 throw new IOException($"{label} 安装器退出码 {process.ExitCode}：\n{lastOutput}");
         }
 
-        TryDelete(installerPath);
+        // 安装器 jar 刻意不删：它约 8 MB，复用缓存可以避免每次安装都重下。
+        // 上一版这里无条件 TryDelete，等于把缓存机制作废了。
 
         progress?.Report(("查找安装结果", 0.95));
 
-        // 安装器写入的版本目录：Forge 为 <mc>-forge-<ver>，NeoForge 为 neoforge-<ver>
-        var expected = neo ? $"neoforge-{loaderVersion}" : $"{fullVersion}";
+        // 安装器写入的版本目录：Forge 为 <mc>-forge-<ver>，NeoForge 为 neoforge-<ver>。
+        // 注意 Forge 的目录名带 "forge" 中缀，直接用 fullVersion（1.20.1-47.2.0）比较
+        // 永远不相等，只能靠 Contains 兜底，多个同 loader 版本并存时会选错目录。
+        var expected = neo ? $"neoforge-{loaderVersion}" : $"{mcVersion}-forge-{loaderVersion}";
         var candidates = Directory.Exists(Paths.VersionsDir)
             ? Directory.GetDirectories(Paths.VersionsDir).Select(Path.GetFileName).ToList()
             : [];
 
         var match = candidates.FirstOrDefault(c =>
+                        c is not null && c.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                    // 精确匹配不到时退而求其次：目录名同时包含 MC 版本与加载器版本
+                    ?? candidates.FirstOrDefault(c =>
                         c is not null &&
-                        (c.Equals(expected, StringComparison.OrdinalIgnoreCase) ||
-                         c.Contains(loaderVersion, StringComparison.OrdinalIgnoreCase)))
+                        c.Contains(mcVersion, StringComparison.OrdinalIgnoreCase) &&
+                        c.Contains(loaderVersion, StringComparison.OrdinalIgnoreCase))
                     ?? throw new IOException($"{label} 安装完成但未找到版本目录（期望 {expected}）");
 
         // 与 Fabric 一致：让安装器产出的版本自带原版 jar，摆脱继承依赖

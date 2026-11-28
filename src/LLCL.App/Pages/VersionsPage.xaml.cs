@@ -43,8 +43,17 @@ public sealed partial class VersionsPage : Page
     public VersionsPage()
     {
         InitializeComponent();
-        Loaded += (_, _) => Reload();
-        VersionManager.VersionsChanged += OnVersionsChanged;
+
+        // 每次显示都重新订阅、每次卸载都退订。
+        // 该页被 MainWindow 缓存复用；只在构造函数里订阅的话，
+        // 第二次进入就收不到 VersionsChanged，新增/删除/重命名都不再刷新。
+        Loaded += (_, _) =>
+        {
+            VersionManager.VersionsChanged -= OnVersionsChanged;
+            VersionManager.VersionsChanged += OnVersionsChanged;
+            Reload();
+        };
+
         Unloaded += (_, _) => VersionManager.VersionsChanged -= OnVersionsChanged;
     }
 

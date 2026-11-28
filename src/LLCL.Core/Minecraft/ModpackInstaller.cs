@@ -93,6 +93,13 @@ public static class ModpackInstaller
                    ?? throw new InvalidOperationException("无法识别的整合包格式，请确认这是 Minecraft 整合包。");
 
         var instanceDir = Path.Combine(versionsRoot, instanceId);
+
+        // 记录安装前目录是否已存在。
+        // 覆盖安装一个已有实例时，这个目录里有用户的存档、mods、配置，
+        // 失败时若无条件 Directory.Delete 会把它们全部删光——不可逆的数据丢失。
+        // 只有「本次新建」的目录才允许在失败时整体删除。
+        var existedBefore = Directory.Exists(instanceDir);
+
         Directory.CreateDirectory(instanceDir);
 
         // ---------- 1. 铺开 overrides ----------
@@ -209,12 +216,12 @@ public static class ModpackInstaller
         }
         catch (OperationCanceledException)
         {
-            CleanupFailedInstance(instanceDir);
+            CleanupFailedInstance(instanceDir, existedBefore);
             throw;
         }
         catch (Exception ex)
         {
-            CleanupFailedInstance(instanceDir);
+            CleanupFailedInstance(instanceDir, existedBefore);
 
             // 加载器安装失败最常见的原因是官方安装器自身下载依赖时断流，
             // 给出可操作的提示，而不是让用户对着堆栈发呆。
@@ -237,12 +244,26 @@ public static class ModpackInstaller
         return instanceId;
     }
 
-    /// <summary>安装中途失败时，把只铺了 overrides 的实例目录整个删掉。</summary>
-    private static void CleanupFailedInstance(string instanceDir)
+    /// <summary>
+    /// 安装中途失败时的清理。
+    /// <para>
+    /// <b>只在目录是本次新建时才整体删除。</b>
+    /// 覆盖安装已有实例时，目录里有用户的存档、mods 与配置，
+    /// 直接删会变成不可逆的数据丢失；这种情况只清掉本次写进去的临时痕迹。
+    /// </para>
+    /// </summary>
+    private static void CleanupFailedInstance(string instanceDir, bool existedBefore)
     {
         try
         {
             if (!Directory.Exists(instanceDir)) return;
+
+            if (existedBefore)
+            {
+                // 已有实例：不删目录，只提示用户可以重试
+                Logger.Warn($"[整合包] 安装失败，保留已有实例目录（可能含存档）：{instanceDir}");
+                return;
+            }
 
             Directory.Delete(instanceDir, true);
             Logger.Info($"[整合包] 已清理未完成的实例目录：{instanceDir}");
@@ -410,15 +431,16 @@ public static class ModpackInstaller
     }
 
     /// <summary>
-    /// 清理一次整合包安装留下的所有痕迹：临时压缩包、未完成的实例目录、
-    /// 以及本次安装可能顺带下载的原版与加载器目录。
+    /// 清理一次整合包安装留下的痕迹：临时压缩包、未完成的实例目录。
     /// <para>
-    /// 在安装流程的 finally 里无条件调用。成功时它基本什么都不做
-    /// （目录已经在流程末尾清理过），取消或失败时负责把半成品删干净。
-    /// 判断依据是「实例目录里有没有版本 JSON」：有就说明装完了，不能删。
+    /// 在安装流程的 finally 里调用。成功时它什么都不做
+    /// （实例目录里有版本 JSON 就说明装完了，不能删）。
+    /// <b>取消或失败时也只删目录内有本次写入标记的情况</b>——
+    /// 覆盖安装已有实例时目录里有用户的存档，不能整删。
     /// </para>
     /// </summary>
-    public static void CleanupArtifacts(string instanceId, string archivePath, string versionsRoot)
+    public static void CleanupArtifacts(string instanceId, string archivePath, string versionsRoot,
+        bool instanceExistedBefore = false)
     {
         // 1. 临时压缩包
         try
@@ -434,11 +456,17 @@ public static class ModpackInstaller
             Logger.Warn($"[整合包] 删除临时压缩包失败: {ex.Message}");
         }
 
-        // 2. 未完成的实例目录
+        // 2. 未完成的实例目录（仅限本次新建的）
         try
         {
             var instanceDir = Path.Combine(versionsRoot, instanceId);
             if (!Directory.Exists(instanceDir)) return;
+
+            if (instanceExistedBefore)
+            {
+                Logger.Warn($"[整合包] 保留已有实例目录（可能含存档）：{instanceDir}");
+                return;
+            }
 
             var hasJson = Directory.GetFiles(instanceDir, "*.json")
                 .Any(f => string.Equals(Path.GetFileNameWithoutExtension(f), instanceId,
@@ -614,7 +642,8 @@ public static class ModpackInstaller
 
     private static async Task DownloadFilesAsync(List<ModpackFile> files, string instanceDir,
         IProgress<(string step, double ratio)>? progress, CancellationToken ct)
-    {        var downloader = new FileDownloader();
+    {
+        var downloader = new FileDownloader();
         var items = new List<DownloadItem>();
         var total = files.Count;
         var done = 0;
@@ -622,6 +651,15 @@ public static class ModpackInstaller
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
+
+            // optional 文件默认跳过（manifest 里 required=false 的那些）。
+            // 之前解析时记下了 Required，但这里从不检查，等于承诺没兑现：
+            // 用户会发现自己没勾选的模组也被装了进去。
+            if (!file.Required)
+            {
+                Logger.Info($"[整合包] 跳过可选文件 {file.RelativePath}");
+                continue;
+            }
 
             var target = SafeCombine(instanceDir, file.RelativePath);
             if (target is null)
@@ -665,6 +703,30 @@ public static class ModpackInstaller
         }
 
         if (items.Count == 0) return;
+
+        // 把内部下载器的进度转发出去。
+        // 之前这里是「发一句『正在下载 90 个文件』然后闷头干」，
+        // 下载几百 MB 期间界面没有任何变化，看起来就像卡死。
+        // 现在按文件数 + 字节数双轨上报，任务卡会持续刷新。
+        var lastReport = 0L;
+
+        downloader.Progress += (_, e) =>
+        {
+            // 限流：最多每 400ms 上报一次，避免刷屏
+            var now = Environment.TickCount64;
+            if (now - lastReport < 400) return;
+            lastReport = now;
+
+            var step = e.TotalFiles > 0
+                ? $"下载整合包文件 {e.CompletedFiles}/{e.TotalFiles}"
+                : "下载整合包文件";
+
+            if (!string.IsNullOrEmpty(e.CurrentFile))
+                step += " · " + Path.GetFileName(e.CurrentFile);
+
+            // 0.35~0.5 是这一段的进度区间
+            progress?.Report((step, 0.35 + e.Ratio * 0.15));
+        };
 
         await downloader.DownloadAllAsync(items, ct).ConfigureAwait(false);
 
@@ -933,3 +995,4 @@ public static class ModpackInstaller
         return null;
     }
 }
+

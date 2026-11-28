@@ -278,6 +278,18 @@ public sealed class FileDownloader
             State = DownloadState.Canceled;
             throw;
         }
+        catch (Exception ex)
+        {
+            // 失败分支。
+            // 之前这里只捕获取消异常：_DownloadMissingAsync 在有文件失败时会抛
+            // AggregateException，直接穿透出去，State 永远停在 Running，
+            // 界面就一直显示「下载中」，而调用方也没机会区分失败与成功。
+            // 现在先落成 Failed 再抛，让上层能看到真实状态。
+            State = DownloadState.Failed;
+            _RaiseProgress(null);
+            Logger.Warn($"下载失败（{items.Count} 个文件）：{ex.Message}");
+            throw;
+        }
         finally
         {
             _innerCts?.Dispose();

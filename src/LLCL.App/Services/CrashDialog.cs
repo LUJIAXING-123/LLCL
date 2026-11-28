@@ -23,7 +23,10 @@ public static class CrashDialog
 
         var tcs = new TaskCompletionSource<bool>();
 
-        queue.TryEnqueue(DispatcherQueuePriority.Normal, async () =>
+        // TryEnqueue 返回 false 表示队列已关闭（窗口正在退出），
+        // 这时 lambda 永远不会执行，tcs 就永远不完成，
+        // 启动流程会一直 await 下去。必须处理返回值。
+        var queued = queue.TryEnqueue(DispatcherQueuePriority.Normal, async () =>
         {
             try
             {
@@ -38,6 +41,12 @@ public static class CrashDialog
                 tcs.TrySetResult(true);
             }
         });
+
+        if (!queued)
+        {
+            Logger.Warn("无法显示崩溃报告：界面队列已关闭");
+            return Task.CompletedTask;
+        }
 
         return tcs.Task;
     }

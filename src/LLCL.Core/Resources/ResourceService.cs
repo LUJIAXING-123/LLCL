@@ -90,6 +90,31 @@ public static class ResourceService
     private const string ModrinthApi = "https://api.modrinth.com/v2";
 
     /// <summary>
+    /// 判断已存在的文件是否可以复用：有 SHA1 就必须哈希一致，
+    /// 否则退回大小比较（大小未知时视为不可用，重新下载）。
+    /// </summary>
+    private static bool IsExistingFileUsable(string path, ResourceFile file)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+
+            if (!string.IsNullOrWhiteSpace(file.Sha1))
+            {
+                using var stream = File.OpenRead(path);
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(stream));
+                return string.Equals(hash, file.Sha1, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return file.Size > 0 && new FileInfo(path).Length == file.Size;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 中文简介查询与缓存。键为「来源:项目 ID」。
     /// 列表每页 40 条，同一次浏览里会反复回填，缓存能避免重复请求。
     /// </summary>
@@ -529,7 +554,12 @@ public static class ResourceService
         Directory.CreateDirectory(targetDir);
 
         var target = Path.Combine(targetDir, file.FileName);
-        if (File.Exists(target) && file.Size > 0 && new FileInfo(target).Length == file.Size)
+
+        // 已存在时不能只看大小：
+        // 同大小的损坏文件（下载中断、磁盘错误）会被当成已完成直接跳过，
+        // 而后续下载器的哈希校验也就永远轮不到它，坏文件会一直留在版本里。
+        // 有 SHA1 就先比对哈希；没有哈希才退回比大小。
+        if (File.Exists(target) && IsExistingFileUsable(target, file))
         {
             progress?.Report(("已存在，跳过", 1.0));
             return target;
