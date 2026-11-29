@@ -71,6 +71,18 @@
                                     Click="CopyCode_Click" />
                         </Grid>
 
+                        <!--
+                          房主重开世界后游戏端口会变，房间码里的旧端口就失效了。
+                          这里给一个刷新入口：重新扫描局域网世界，更新房间码与新端口。
+                        -->
+                        <StackPanel x:Name="RoomCodeRefreshRow" Orientation="Horizontal" Spacing="8"
+                                    Visibility="Collapsed">
+                            <Button Content="端口变了？刷新房间码" Click="RefreshRoomCode_Click" />
+                            <TextBlock x:Name="RoomCodeRefreshHint" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+
                         <!-- 连接地址：端口转发模式下，加入者需通过该地址直连 -->
                         <Grid x:Name="ConnectAddressRow" Visibility="Collapsed" ColumnSpacing="8">
                             <Grid.ColumnDefinitions>

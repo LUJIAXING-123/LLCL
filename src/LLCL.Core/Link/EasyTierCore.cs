@@ -401,16 +401,7 @@ public sealed class EasyTierCore : IDisposable
         // 订阅退出事件：内核是整条联机链路的单点，它一退出
         // 虚拟网卡、路由、端口转发全部消失。必须让上层知道。
         _stopping = false;
-        _process.Exited += (_, _) =>
-        {
-            if (_stopping) return;
-
-            var code = -1;
-            try { code = _process?.ExitCode ?? -1; } catch { }
-
-            Logger.Warn($"EasyTier 内核意外退出（退出码 {code}）");
-            ProcessExited?.Invoke(code);
-        };
+        _process.Exited += OnProcessExited;
 
         _process.Start();
         _process.BeginOutputReadLine();
@@ -498,18 +489,103 @@ public sealed class EasyTierCore : IDisposable
         foreach (var node in await _GetPublicNodesAsync(ct).ConfigureAwait(false))
             nodes.Add(node);
 
-        // 官方兜底节点不再加入。
-        // 它们的 DNS 记录早已失效，每轮重连都会在这些死节点上白等一遍，
-        // 既拖慢首次连通，也让「掉线后重连变慢」更明显。
-        // 若将来恢复，把节点补进 _GetPublicNodesAsync 的动态结果里即可。
+        // 硬兜底：只用实测存活的社区节点。
+        // 官方那两个（public.easytier.top / public2.easytier.cn）DNS 已失效，
+        // 加进来只会在死节点上白等，所以不抄 PCL 的那份列表。
+        // 放在动态节点之后，只在接口拿不到东西时救场。
+        foreach (var node in FallbackRelayNodes) nodes.Add(node);
 
         // 限制节点数量：过多会拖慢连接建立，PCL-CE 同样限制为 6 个
         return nodes.Distinct().Take(6).ToList();
     }
 
     /// <summary>
+    /// 硬编码兜底中继节点，仅保留<b>实测可连</b>的。
+    /// 仅在动态接口失败时起作用，避免接口挂掉就完全连不上。
+    /// <para>
+    /// 为什么不抄 PCL 那份 6 个：
+    /// public.easytier.top / public2.easytier.cn 的 DNS 已经解析不出来，
+    /// etnode.zkitefly.eu.org 在 11010 上也连不上（它 443 上是别的服务）。
+    /// 把这些塞进 --peers 只会在死节点上白等，拖慢重连。
+    /// 加新节点前先实测：能解析 + 端口能连，两者都满足才加。
+    /// </para>
+    /// </summary>
+    private static readonly string[] FallbackRelayNodes =
+    [
+        "tcp://easytier.weiai.org.cn:11010"
+    ];
+
+    /// <summary>
+    /// 并发探测各中继节点的 TCP 连接耗时，按 RTT 升序返回。
+    /// 连不上的节点被排到最后（而不是直接丢掉，留给内核自己重试）。
+    /// </summary>
+    private static async Task<List<string>> SortByLatencyAsync(List<string> nodes, CancellationToken ct)
+    {
+        var probes = nodes.Distinct().Select(async address =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            try
+            {
+                var (host, port) = _ParseHostPort(address);
+                if (host is null) return (address, long.MaxValue);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(3));
+
+                using var client = new System.Net.Sockets.TcpClient();
+                await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
+
+                sw.Stop();
+                return (address, sw.ElapsedMilliseconds);
+            }
+            catch
+            {
+                return (address, long.MaxValue);
+            }
+        });
+
+        var results = await Task.WhenAll(probes).ConfigureAwait(false);
+
+        var sorted = results.OrderBy(r => r.Item2).Select(r => r.Item1).ToList();
+
+        var reachable = results.Count(r => r.Item2 != long.MaxValue);
+        Logger.Info($"中继节点延迟探测完成：{reachable}/{results.Length} 个可连");
+
+        return sorted;
+    }
+
+    /// <summary>从 <c>tcp://host:port</c> 里取出主机与端口。</summary>
+    private static (string? Host, int Port) _ParseHostPort(string address)
+    {
+        try
+        {
+            var text = address;
+
+            var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd >= 0) text = text[(schemeEnd + 3)..];
+
+            // 去掉可能的路径部分
+            var slash = text.IndexOf('/');
+            if (slash >= 0) text = text[..slash];
+
+            var colon = text.LastIndexOf(':');
+            if (colon <= 0) return (text, 11010);
+
+            var host = text[..colon];
+            var portText = text[(colon + 1)..];
+
+            return (host, int.TryParse(portText, out var port) ? port : 11010);
+        }
+        catch
+        {
+            return (null, 0);
+        }
+    }
+
+    /// <summary>
     /// 获取公共中继节点，带 10 分钟缓存。
-    /// 先请求官方 API，失败则请求社区解析接口，两者都失败时返回空列表。
+    /// 依次尝试官方 API、社区监控站、社区解析接口，并做延迟择优。
     /// </summary>
     private static async Task<List<string>> _GetPublicNodesAsync(CancellationToken ct)
     {
@@ -638,6 +714,11 @@ public sealed class EasyTierCore : IDisposable
         // 两者都失败：保留上次成功的缓存，避免每次都重新探测
         if (result.Count > 0)
         {
+            // 按延迟排序：接口返回顺序与节点质量无关，
+            // 取前几个不一定是最快的。并发探测后按 RTT 从低到高排，
+            // 让内核优先连近的节点，减少绕远路。
+            result = await SortByLatencyAsync(result, ct).ConfigureAwait(false);
+
             _dynamicNodes = result;
             _dynamicNodesExpire = DateTime.Now.AddMinutes(10);
         }
@@ -840,21 +921,42 @@ public sealed class EasyTierCore : IDisposable
                 using var cli = Process.Start(psi);
                 if (cli is null) continue;
 
-                var stdout = await cli.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
-                var stderr = await cli.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
-                await cli.WaitForExitAsync(ct).ConfigureAwait(false);
+                // 必须带超时并确保进程被回收。
+                // 之前只有调用方的 token：定时器自检传的是 CancellationToken.None，
+                // RPC 一旦卡住，这里会无限期等下去，把整个成员轮询堵死
+                // （_peerPolling 不复位，之后再也不刷新）。
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
-                var ok = cli.ExitCode == 0;
-                if (ok)
+                try
                 {
-                    if (protocol == "tcp") tcpOk = true;
-                    Logger.Info($"端口转发已建立 ({protocol}) 127.0.0.1:{localPort} -> {targetIp}:{targetPort}");
+                    var stdout = await cli.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
+                    var stderr = await cli.StandardError.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
+                    await cli.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+
+                    var ok = cli.ExitCode == 0;
+                    if (ok)
+                    {
+                        if (protocol == "tcp") tcpOk = true;
+                        Logger.Info($"端口转发已建立 ({protocol}) 127.0.0.1:{localPort} -> {targetIp}:{targetPort}");
+                    }
+                    else
+                    {
+                        var detail = string.Join(" ", new[] { stdout, stderr })
+                            .Trim().Replace("\r", " ").Replace("\n", " ");
+                        Logger.Warn($"端口转发失败 ({protocol})，退出码 {cli.ExitCode}: {detail}");
+                    }
                 }
-                else
+                finally
                 {
-                    var detail = string.Join(" ", new[] { stdout, stderr })
-                        .Trim().Replace("\r", " ").Replace("\n", " ");
-                    Logger.Warn($"端口转发失败 ({protocol})，退出码 {cli.ExitCode}: {detail}");
+                    try
+                    {
+                        if (!cli.HasExited) cli.Kill(entireProcessTree: true);
+                    }
+                    catch
+                    {
+                        // 进程可能恰好已退出
+                    }
                 }
             }
             catch (Exception ex)
@@ -924,12 +1026,31 @@ public sealed class EasyTierCore : IDisposable
         // 上层可能立刻开始重连，而我们正在主动关闭。
         _stopping = true;
 
+        var process = _process;
+        _process = null;
+
+        if (process is null) return;
+
+        // 先退订再释放。
+        // 之前只把 _process 置 null，事件处理器还挂在旧进程上：
+        // 它的 Exited 回调是异步投递的，等它真正执行时重连可能已经开始、
+        // _stopping 已被新会话重置为 false，于是旧进程的退出被当成「意外退出」，
+        // 又触发一次重连——两个内核同时跑，网络直接乱掉。
         try
         {
-            if (_process is { HasExited: false })
+            process.Exited -= OnProcessExited;
+        }
+        catch
+        {
+            // 进程可能已释放
+        }
+
+        try
+        {
+            if (!process.HasExited)
             {
-                _process.Kill(true);
-                _process.WaitForExit(3000);
+                process.Kill(true);
+                process.WaitForExit(3000);
             }
         }
         catch (Exception ex)
@@ -938,8 +1059,24 @@ public sealed class EasyTierCore : IDisposable
         }
         finally
         {
-            _process = null;
+            try { process.Dispose(); } catch { }
         }
+    }
+
+    /// <summary>内核退出事件的统一处理入口（保留引用以便 Stop 时退订）。</summary>
+    private void OnProcessExited(object? sender, EventArgs e)
+    {
+        // 主动停止不触发重连
+        if (_stopping) return;
+
+        // 只认当前进程：旧进程的迟到回调直接丢弃
+        if (sender is System.Diagnostics.Process p && !ReferenceEquals(p, _process)) return;
+
+        var code = -1;
+        try { code = (sender as System.Diagnostics.Process)?.ExitCode ?? -1; } catch { }
+
+        Logger.Warn($"EasyTier 内核意外退出（退出码 {code}）");
+        ProcessExited?.Invoke(code);
     }
 
     public void Dispose()

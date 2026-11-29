@@ -167,6 +167,12 @@ public sealed partial class LinkPage : Page
         };
 
         RoomCodeRow.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+
+        // 只有房主需要「刷新房间码」：加入方的房间码来自别人，端口由房主决定。
+        RoomCodeRefreshRow.Visibility = connected && Link.IsHost
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
         MetricsGrid.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         PeerSection.Visibility = connected && _peers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         LeaveButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
@@ -396,6 +402,63 @@ public sealed partial class LinkPage : Page
         _peers.Clear();
         UpdateStatusPanel(Link.Status);
         ShowStatus("已离开房间。", InfoBarSeverity.Informational);
+    }
+
+    /// <summary>
+    /// 房主刷新房间码：游戏重开世界后端口会变，旧房间码里的端口就失效了。
+    /// 重新扫描局域网世界、用新端口重建房间，并提示把新码发给好友。
+    /// </summary>
+    private async void RefreshRoomCode_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Link.IsHost) return;
+
+        RoomCodeRefreshHint.Text = "正在重新扫描局域网世界…";
+
+        var worlds = new List<LanWorld>();
+        try
+        {
+            worlds = await Link.ScanLanAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex)
+        {
+            RoomCodeRefreshHint.Text = FriendlyError.ToText(ex);
+            return;
+        }
+
+        if (worlds.Count == 0)
+        {
+            RoomCodeRefreshHint.Text =
+                "没检测到已开放的局域网世界。请先在游戏里 ESC →「对局域网开放」再点这里。";
+            return;
+        }
+
+        var port = worlds[0].Port;
+
+        if (port == Link.HostPort)
+        {
+            RoomCodeRefreshHint.Text = $"端口没变（{port}），房间码仍然有效。";
+            return;
+        }
+
+        RoomCodeRefreshHint.Text = $"端口已从 {Link.HostPort} 变为 {port}，正在重建房间…";
+
+        try
+        {
+            // 用新端口重建房间，房间码随之更新
+            var name = HostNameBox.Text?.Trim() ?? string.Empty;
+            if (name.Length == 0) name = "房主";
+
+            await Link.LeaveAsync();
+            var ok = await Link.CreateRoomAsync(name, port);
+
+            RoomCodeRefreshHint.Text = ok
+                ? $"已用新端口 {port} 重建房间，请把新的房间码发给好友。"
+                : "重建房间失败，请点「离开房间」后重新创建。";
+        }
+        catch (Exception ex)
+        {
+            RoomCodeRefreshHint.Text = FriendlyError.ToText(ex);
+        }
     }
 
     private void CopyCode_Click(object sender, RoutedEventArgs e)
