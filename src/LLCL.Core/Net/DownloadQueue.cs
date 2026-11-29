@@ -107,6 +107,32 @@ public static class DownloadQueue
     private static readonly object _lock = new();
 
     /// <summary>
+    /// 当前正在执行的任务。
+    /// <para>
+    /// 装原版、装整合包、装加载器这些流程会在内部另建 FileDownloader，
+    /// 那些下载器的进度不会经过队列自己的实例。用 AsyncLocal 把
+    /// 「这条异步流属于哪个任务」记住，内部流程调用 <see cref="ReportProgress"/>
+    /// 时就能落到正确的任务卡上，而不是靠一个全局静态字段猜。
+    /// </para>
+    /// </summary>
+    private static readonly System.Threading.AsyncLocal<DownloadTask?> CurrentTask = new();
+
+    /// <summary>
+    /// 上报当前任务的进度。供内部自建下载器的流程调用。
+    /// 不在任何任务上下文中时静默忽略。
+    /// </summary>
+    public static void ReportProgress(string? step, double ratio)
+    {
+        var task = CurrentTask.Value;
+        if (task is null) return;
+
+        if (ratio >= 0) task.Ratio = Math.Clamp(ratio, 0, 1);
+        if (!string.IsNullOrWhiteSpace(step)) task.CurrentFile = step;
+
+        _NotifyProgress(task);
+    }
+
+    /// <summary>
     /// 队列是否处于暂停状态。
     /// <para>
     /// 安装整合包、补全版本文件这些流程会在内部自行创建 FileDownloader，
@@ -190,6 +216,13 @@ public static class DownloadQueue
             task.State = DownloadState.Running;
             _Notify(task);
 
+            // 让「当前任务」在异步流里可被取到。
+            // 装原版、装整合包、装加载器这些流程都会自己 new 一个 FileDownloader，
+            // 队列无从知晓它们的进度；之前靠静态的 FileDownloader.Active 兜底，
+            // 并行时又拿错别人的统计。用 AsyncLocal 把归属关系固定下来：
+            // 流程内部只要调 ReportProgress 或 FileDownloader 上报，都会落到正确的任务上。
+            CurrentTask.Value = task;
+
             downloader.Progress += (_, e) =>
             {
                 task.Ratio = e.Ratio;
@@ -240,7 +273,6 @@ public static class DownloadQueue
 
             task.Runner = work(downloader, linked.Token);
             await task.Runner.ConfigureAwait(false);
-
             // 只有没被取消才算完成。
             // 用户点取消时，内部工作可能恰好已经执行完毕，
             // 若这里无条件写 Completed，界面会显示「已完成」而不是「已取消」，
@@ -276,6 +308,9 @@ public static class DownloadQueue
         finally
         {
             syncing = false;
+
+            // 清掉归属标记，避免后续无关的异步流程把进度写到这个任务上
+            CurrentTask.Value = null;
 
             // 被取消的任务不要再报「已完成」：上面的 try 分支可能已经走过，
             // 这里再兜一次，确保终态一定是 Canceled。

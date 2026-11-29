@@ -2510,19 +2510,34 @@ public sealed partial class DownloadPage : Page
         Logger.Info("[下载] " + message);
     }
 
-    private IProgress<(string step, double ratio)> MakeProgress() =>
-        new Progress<(string step, double ratio)>(p =>
+    /// <summary>
+    /// 进度上报器。
+    /// <para>
+    /// 刻意不用 <see cref="Progress{T}"/>：它会把回调切到创建时的 UI 线程，
+    /// 而 <see cref="DownloadQueue.ReportProgress"/> 依赖 AsyncLocal 判断
+    /// 「这条异步流属于哪个任务」，跨线程投递后归属可能丢失，
+    /// 进度就会落到别的任务上或干脆没人接收。
+    /// 这里直接在调用方线程同步执行——内部只改任务字段并触发事件，
+    /// 不碰任何界面控件，本身是安全的。
+    /// </para>
+    /// </summary>
+    private sealed class TaskProgress : IProgress<(string step, double ratio)>
+    {
+        public void Report((string step, double ratio) value)
         {
             // 这个回调每秒会被调用好几次（下载器按 500ms 上报），
-            // 这里<b>不要</b>写日志：之前误把状态行改成 SetStatus 后，
-            // 日志被「339.2 MB / 339.2 MB」这类重复行刷到几 MB，
-            // 既拖慢界面也把真正有用的信息淹没了。
-            // 只做一件事：把「无量化进度」状态同步给任务卡。
-            // 约定：ratio < 0 表示该阶段没有进度可言（例如运行 Forge 安装器）。
-            var indeterminate = p.ratio < 0;
+            // 这里不要写日志，否则会被「339.2 MB / 339.2 MB」这类重复行淹没。
 
-            DownloadQueue.SetIndeterminate(indeterminate ? p.step : null);
-        });
+            // 约定：ratio < 0 表示该阶段没有可量化的进度（例如运行 Forge 安装器）。
+            var indeterminate = value.ratio < 0;
+
+            if (!indeterminate) DownloadQueue.ReportProgress(value.step, value.ratio);
+
+            DownloadQueue.SetIndeterminate(indeterminate ? value.step : null);
+        }
+    }
+
+    private IProgress<(string step, double ratio)> MakeProgress() => new TaskProgress();
 
     private void Pause_Click(object sender, RoutedEventArgs e)
     {
