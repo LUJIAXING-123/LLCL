@@ -93,7 +93,12 @@ public static class VersionLoader
         var result = new VersionJson
         {
             Id = child.Id,
-            Type = child.Type,
+
+            // 子版本没写 type 时继承父版本的，而不是落到默认的 "release"。
+            // 加载器版本（Forge/Fabric 等）通常不写 type，但它们继承的原版可能是快照；
+            // 之前直接取 child.Type，会被属性默认值填成 "release"，
+            // 导致快照被当成正式版，影响版本隔离与 ${version_type}。
+            Type = string.IsNullOrEmpty(child.Type) ? parent.Type : child.Type,
             MainClass = string.IsNullOrEmpty(child.MainClass) ? parent.MainClass : child.MainClass,
             InheritsFrom = parent.Id,
             Assets = string.IsNullOrEmpty(child.Assets) || child.Assets == "legacy" ? parent.Assets : child.Assets,

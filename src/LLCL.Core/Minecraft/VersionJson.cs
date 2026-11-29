@@ -32,7 +32,15 @@ public sealed class VersionSummary
 public sealed class VersionJson
 {
     [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
-    [JsonPropertyName("type")] public string Type { get; set; } = "release";
+
+    /// <summary>
+    /// 版本类型（release / snapshot / old_beta 等）。
+    /// 默认空字符串而不是 "release"：默认值会让「未指定」和「显式写成 release」
+    /// 无法区分，子版本（加载器）没写 type 时会被当成正式版，
+    /// 进而影响版本隔离与 ${version_type}。空值由上层按父版本继承或回退。
+    /// </summary>
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+
     [JsonPropertyName("mainClass")] public string MainClass { get; set; } = string.Empty;
     [JsonPropertyName("minimumLauncherVersion")] public int MinimumLauncherVersion { get; set; }
     [JsonPropertyName("inheritsFrom")] public string? InheritsFrom { get; set; }

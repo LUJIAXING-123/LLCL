@@ -127,7 +127,7 @@ public static class VanillaInstaller
     /// 加载器版本（Forge/Fabric 等）通过 inheritsFrom 指向原版，
     /// 根版本才是 jar 与 natives 的归属目录。
     /// </summary>
-    private static string ResolveRootVersionId(VersionJson version)
+    private static string ResolveRootVersionId(VersionJson version, string versionsRoot)
     {
         var current = version;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { current.Id };
@@ -138,7 +138,10 @@ public static class VanillaInstaller
 
             try
             {
-                current = VersionLoader.Load(current.InheritsFrom);
+                // 必须传 versionsRoot：用户把游戏目录改到别处时，
+                // 不传就会去默认目录找父版本，找不到 → 抛异常 → 继承链在这里断掉，
+                // 根版本被误判成加载器版本，jar 与 natives 就落到错误的目录。
+                current = VersionLoader.Load(current.InheritsFrom, versionsRoot);
             }
             catch (Exception ex)
             {
@@ -191,7 +194,7 @@ public static class VanillaInstaller
         var clientArtifact = version.Downloads?.Client;
         if (clientArtifact is not null && !string.IsNullOrEmpty(clientArtifact.Url))
         {
-            var rootId = ResolveRootVersionId(version);
+            var rootId = ResolveRootVersionId(version, versionsRoot);
             var target = Path.Combine(versionsRoot, rootId, rootId + ".jar");
             add(new Net.DownloadItem
             {
@@ -332,7 +335,7 @@ public static class VanillaInstaller
     public static async Task ExtractNativesAsync(VersionJson version, string versionsRoot, CancellationToken ct)
     {
         // 与 jar 同理：natives 归属继承链根版本，避免加载器版本重复解压一份
-        var rootId = ResolveRootVersionId(version);
+        var rootId = ResolveRootVersionId(version, versionsRoot);
         var nativeDir = Path.Combine(versionsRoot, rootId, "natives");
         Directory.CreateDirectory(nativeDir);
 
@@ -382,6 +385,7 @@ public static class VanillaInstaller
         await Task.CompletedTask.ConfigureAwait(false);
     }
 }
+
 
 
 

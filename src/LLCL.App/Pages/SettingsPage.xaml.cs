@@ -360,6 +360,32 @@ public sealed partial class SettingsPage : Page
         panel.Children.Add(CreateNumber("限速 (KB/s，0 = 不限速)", config.DownloadSpeedLimitKb, 0, 102400,
             v => config.DownloadSpeedLimitKb = v));
 
+        // ---------- 代理 ----------
+        var proxy = new TextBox
+        {
+            Header = "HTTP 代理（留空 = 直连）",
+            PlaceholderText = "http://127.0.0.1:7890",
+            Text = config.ProxyUrl
+        };
+        proxy.TextChanged += (_, _) =>
+        {
+            config.ProxyUrl = proxy.Text.Trim();
+            Save();
+
+            // 立即生效，不用重启
+            try
+            {
+                LLCL.Core.Net.Http.SetProxy(
+                    string.IsNullOrWhiteSpace(config.ProxyUrl) ? null : config.ProxyUrl);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"应用代理失败: {ex.Message}");
+            }
+        };
+        panel.Children.Add(proxy);
+        panel.Children.Add(Hint("仅影响启动器自身的下载与查询，不影响游戏。"));
+
         // ---------- 分类型下载源 ----------
         panel.Children.Add(Header("下载源"));
 

@@ -58,6 +58,27 @@ public static class RuleEvaluator
             : System.Runtime.InteropServices.RuntimeInformation.OSArchitecture
                 is System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
 
+    /// <summary>
+    /// 判断当前系统版本是否匹配规则里的 os.version。
+    /// 官方写法是正则（例如 <c>"^10\\."</c>），按正则处理；
+    /// 写成非法正则时退回「包含」判断，避免一个坏规则把整个启动搞崩。
+    /// </summary>
+    internal static bool MatchesOsVersion(string pattern)
+    {
+        var version = Environment.OSVersion.Version.ToString();
+
+        try
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(version, pattern,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+                TimeSpan.FromMilliseconds(200));
+        }
+        catch
+        {
+            return version.Contains(pattern, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>评估规则列表是否允许该条目（默认不允许，当无规则时允许）。</summary>
     public static bool IsAllowed(List<Rule>? rules)
     {
@@ -79,6 +100,11 @@ public static class RuleEvaluator
         {
             if (!string.IsNullOrEmpty(rule.Os.Name) && rule.Os.Name != CurrentOsName) return false;
             if (!string.IsNullOrEmpty(rule.Os.Arch) && rule.Os.Arch != CurrentArch) return false;
+
+            // os.version 是正则，用于区分具体系统版本。
+            // 之前解析了却不参与匹配，等于把所有带版本条件的规则当成无条件成立。
+            if (!string.IsNullOrEmpty(rule.Os.Version) && !MatchesOsVersion(rule.Os.Version))
+                return false;
         }
 
         if (rule.Features is not null)

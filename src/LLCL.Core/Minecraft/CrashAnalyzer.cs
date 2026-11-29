@@ -55,6 +55,9 @@ public static class CrashAnalyzer
     /// <summary>判断这次退出是否属于崩溃（0 为正常退出）。</summary>
     public static bool IsCrash(int exitCode) => exitCode != 0;
 
+    /// <summary>供单元测试直接分类文本，不依赖磁盘上的崩溃报告文件。</summary>
+    internal static CrashReport ClassifyForTest(string text) => Classify(text, 1, null);
+
     private static CrashReport Classify(string text, int exitCode, string? path)
     {
         // ---- 内存不足 ----
@@ -92,8 +95,18 @@ public static class CrashAnalyzer
         }
 
         // ---- 显卡 / OpenGL ----
-        if (Contain(text, "OpenGL", "GLFW", "Pixel format not accelerated",
-                "Failed to create window", "GL_INVALID"))
+        // 只匹配「真正表明图形上下文建不起来」的说法。
+        // 之前把 OpenGL / GLFW 单独当关键词：几乎每份崩溃报告都含这两个词
+        // （模组栈、日志头里到处是），于是 OOM、Java 崩溃、模组报错
+        // 全被归成「显卡驱动问题」，把用户引到完全错误的方向。
+        if (Contain(text,
+                "Pixel format not accelerated",
+                "Failed to create window",
+                "GL_INVALID",
+                "OpenGL is not supported",
+                "Couldn't set pixel format",
+                "The driver does not appear to support OpenGL",
+                "LWJGLException: Pixel format"))
         {
             return new CrashReport(
                 "显卡驱动问题",

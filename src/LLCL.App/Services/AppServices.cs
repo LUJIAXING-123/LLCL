@@ -15,6 +15,21 @@ public static class AppServices
         if (_warmed) return;
         _warmed = true;
 
+        // 应用配置里的代理。
+        // 之前 Net.Http 的代理支持写好了却没有任何地方调用 SetProxy，
+        // 等于设置里的代理选项是死代码。这里在一切网络请求之前统一应用。
+        try
+        {
+            LLCL.Core.Net.Http.SetProxy(
+                string.IsNullOrWhiteSpace(LauncherConfig.Current.ProxyUrl)
+                    ? null
+                    : LauncherConfig.Current.ProxyUrl);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"应用代理设置失败: {ex.Message}");
+        }
+
         window.DispatcherQueue.TryEnqueue(() =>
         {
             Logger.OnLog += line => { try { MainWindow.Instance?.SetStatus(line.Length > 120 ? line[..120] : line); } catch { } };

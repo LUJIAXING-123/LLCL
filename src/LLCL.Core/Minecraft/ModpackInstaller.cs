@@ -106,6 +106,12 @@ public static class ModpackInstaller
         progress?.Report(("正在解压整合包", 0.05));
         var extracted = 0;
 
+        // 本次安装实际写入的 mods 文件（相对路径）。
+        // 覆盖安装时用它和旧目录比对，删掉新包里已经不再包含的旧模组——
+        // 否则旧的 jar 会继续留在 mods 里，和新版本一起被加载，
+        // 表现为「更新了整合包却照样崩」。
+        var writtenMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var entry in archive.Entries)
         {
             ct.ThrowIfCancellationRequested();
@@ -137,6 +143,10 @@ public static class ModpackInstaller
             {
                 entry.ExtractToFile(target, true);
                 extracted++;
+
+                // 记录本次写入的 mods 文件，供覆盖安装后清理旧文件
+                if (relative.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+                    writtenMods.Add(relative);
             }
             catch (Exception ex)
             {
@@ -149,6 +159,13 @@ public static class ModpackInstaller
         // ---------- 2. 下载缺失文件 ----------
         if (info.Files.Count > 0)
         {
+            // 清单里的文件也算本次写入，覆盖安装清理时不能把它们删掉
+            foreach (var file in info.Files)
+            {
+                if (file.RelativePath.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+                    writtenMods.Add(file.RelativePath);
+            }
+
             Logger.Info($"[整合包] 开始下载 {info.Files.Count} 个文件（必需 {info.Files.Count(f => f.Required)} 个）");
             progress?.Report(($"正在下载 {info.Files.Count} 个文件", 0.35));
             await DownloadFilesAsync(info.Files, instanceDir, progress, ct).ConfigureAwait(false);
@@ -229,6 +246,12 @@ public static class ModpackInstaller
             // 只清理本次安装新下载的原版；用户原本就有的保留
             if (!vanillaExisted)
                 DeleteIntermediateVanillaVersion(info.MinecraftVersion, instanceId, versionsRoot);
+
+            // ---------- 4.6 覆盖安装：清掉新包里已不存在的旧模组 ----------
+            // 只动 mods/：存档、配置、资源包一概不碰（那些是用户的东西，
+            // 整合包更新时不应该被删）。
+            if (existedBefore)
+                CleanupStaleMods(instanceDir, writtenMods);
         }
         catch (OperationCanceledException)
         {
@@ -444,6 +467,51 @@ public static class ModpackInstaller
 
         merged.Remove("inheritsFrom");
         return merged;
+    }
+
+    /// <summary>
+    /// 覆盖安装后删除 <c>mods/</c> 里新包已不再包含的旧文件。
+    /// <para>
+    /// 只处理 mods 目录：存档（saves）、配置（config）、资源包都是用户的数据，
+    /// 整合包更新时不该被删。旧模组 jar 留着才是真正的问题——
+    /// 它会被继续加载，和新版本混在一起，表现为「更新了却照样崩」。
+    /// </para>
+    /// </summary>
+    private static void CleanupStaleMods(string instanceDir, HashSet<string> written)
+    {
+        try
+        {
+            var modsDir = Path.Combine(instanceDir, "mods");
+            if (!Directory.Exists(modsDir)) return;
+
+            var removed = 0;
+
+            foreach (var path in Directory.GetFiles(modsDir, "*", SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(instanceDir, path).Replace('\\', '/');
+
+                // 本次写入的（含清单里的文件）保留
+                if (written.Contains(relative)) continue;
+
+                // .disabled 之类的也一并清理
+                try
+                {
+                    File.Delete(path);
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"[整合包] 删除旧模组失败 {relative}: {ex.Message}");
+                }
+            }
+
+            if (removed > 0)
+                Logger.Info($"[整合包] 覆盖安装：已清理 {removed} 个新包中不存在的旧模组");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[整合包] 清理旧模组失败: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -668,12 +736,17 @@ public static class ModpackInstaller
         {
             ct.ThrowIfCancellationRequested();
 
-            // optional 文件默认跳过（manifest 里 required=false 的那些）。
-            // 之前解析时记下了 Required，但这里从不检查，等于承诺没兑现：
-            // 用户会发现自己没勾选的模组也被装了进去。
-            if (!file.Required)
+            // optional 文件默认仍然安装。
+            //
+            // 之前一律跳过（required=false 就 continue），结果很糟：
+            // Modrinth 里很多「被必需模组依赖」的前置本身标的是 optional，
+            // 跳过之后必需模组缺前置，游戏直接崩在启动阶段。
+            // 真正不该装的只有 env.client = unsupported，那个在解析阶段已经排除了。
+            //
+            // 想要「只装必需」的用户可以在设置里关掉这个开关。
+            if (!file.Required && !LauncherConfig.Current.ModpackInstallOptional)
             {
-                Logger.Info($"[整合包] 跳过可选文件 {file.RelativePath}");
+                Logger.Info($"[整合包] 按设置跳过可选文件 {file.RelativePath}");
                 continue;
             }
 

@@ -103,7 +103,9 @@ public static class VersionIsolation
         try
         {
             var version = VersionLoader.Load(versionId);
-            var type = version.Type ?? "release";
+
+            // Type 现在默认是空字符串；空值视为正式版（与原版清单里的缺省一致）
+            var type = string.IsNullOrWhiteSpace(version.Type) ? "release" : version.Type;
             return type is "release";
         }
         catch

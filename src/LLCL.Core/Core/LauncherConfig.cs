@@ -184,6 +184,12 @@ public sealed class LauncherConfig
     public int DownloadRetry { get; set; } = 3;
     public int DownloadSpeedLimitKb { get; set; } = 0; // 0 = 不限速
 
+    /// <summary>
+    /// 下载 / 更新的 HTTP 代理，例如 <c>http://127.0.0.1:7890</c>。空表示直连。
+    /// 启动时会应用到 <see cref="Net.Http"/>。
+    /// </summary>
+    public string ProxyUrl { get; set; } = string.Empty;
+
     // ---------- 联机 ----------
     public string LobbyUserName { get; set; } = string.Empty;
 
@@ -207,6 +213,13 @@ public sealed class LauncherConfig
     /// 默认开启。关闭后会优先选中继，表现为全程绕中继、更容易掉线。
     /// </summary>
     public bool LinkLatencyFirst { get; set; } = true;
+
+    /// <summary>
+    /// 安装整合包时是否一并安装 optional 文件。
+    /// 默认开启：很多必需模组的前置本身标记为 optional，
+    /// 跳过后会缺依赖导致游戏崩溃。env.client = unsupported 的永远不装。
+    /// </summary>
+    public bool ModpackInstallOptional { get; set; } = true;
 
     public string EasyTierVersion { get; set; } = string.Empty; // 空 = 自动（最新已下载）
     /// <summary>EasyTier 网络名 / 密钥前缀，用于区分房间。</summary>
