@@ -99,19 +99,65 @@ public static class DiagnosticsExporter
         {
             if (!Directory.Exists(Paths.LogDir)) return;
 
-            var files = Directory.GetFiles(Paths.LogDir, "*.log")
-                .OrderByDescending(File.GetLastWriteTime)
-                .Take(3);
+            // 按「最近 3 天」而不是「最近 3 个文件」选取：
+            // 日志现在会按大小分段（LLCL-日期.N.log），按文件数取很容易
+            // 只拿到同一天的好几段，把前天的关键日志漏掉。
+            var cutoff = DateTime.Now.AddDays(-3);
 
-            foreach (var file in files)
+            var files = Directory.GetFiles(Paths.LogDir, "*.log")
+                .Select(f => (Path: f, Time: File.GetLastWriteTime(f)))
+                .Where(f => f.Time >= cutoff)
+                .OrderByDescending(f => f.Time)
+                .ToList();
+
+            if (files.Count == 0)
             {
-                var content = SafeRead(file);
-                AddText(zip, $"{prefix}/{Path.GetFileName(file)}", Redact(content));
+                // 一条都没有时至少带上最新的一份，便于排查刚启动就出问题的情况
+                files = Directory.GetFiles(Paths.LogDir, "*.log")
+                    .Select(f => (Path: f, Time: File.GetLastWriteTime(f)))
+                    .OrderByDescending(f => f.Time)
+                    .Take(1)
+                    .ToList();
             }
+
+            foreach (var (path, _) in files)
+                AddStreamedText(zip, $"{prefix}/{Path.GetFileName(path)}", path);
         }
         catch (Exception ex)
         {
             AddText(zip, $"{prefix}/error.txt", "读取日志失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 逐行读取文件、脱敏后写入 zip，避免把整个日志读进内存。
+    /// <para>
+    /// 之前是 ReadToEnd() 再整体跑一遍正则：几个 MB 的日志会让
+    /// 峰值内存翻好几倍，而且 <see cref="Redact"/> 内部还要多次遍历。
+    /// 逐行处理后内存只与单行长度有关。
+    /// </para>
+    /// </summary>
+    private static void AddStreamedText(ZipArchive zip, string entryName, string sourcePath)
+    {
+        var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
+
+        using var output = entry.Open();
+        using var writer = new StreamWriter(output, new UTF8Encoding(false));
+
+        try
+        {
+            // 日志可能正被写入，允许共享读
+            using var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(input, Encoding.UTF8);
+
+            while (reader.ReadLine() is { } line)
+            {
+                writer.WriteLine(Redact(line));
+            }
+        }
+        catch (Exception ex)
+        {
+            writer.WriteLine($"读取失败：{ex.Message}");
         }
     }
 

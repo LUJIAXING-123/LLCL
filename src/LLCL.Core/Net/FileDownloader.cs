@@ -520,6 +520,17 @@ public sealed class FileDownloader
         throw last ?? new IOException($"无法下载 {item.Url}");
     }
 
+    /// <summary>
+    /// 是否可以拿现有 .part 作为续传基点。
+    /// <para>
+    /// 规则：期望大小未知（≤0）时一律不续传——此时无法判断 .part 是否残缺；
+    /// 期望大小已知时，只有 .part 严格小于期望大小才可信，
+    /// 相等说明已下完（走别处逻辑），超过说明来自另一次下载。
+    /// </para>
+    /// </summary>
+    internal static bool ShouldResume(long expectedSize, long existing)
+        => existing > 0 && expectedSize > 0 && existing < expectedSize;
+
     private async Task _DownloadFromUrlAsync(string url, DownloadItem item, CancellationToken ct)
     {
         var dir = Path.GetDirectoryName(item.TargetPath);
@@ -534,17 +545,11 @@ public sealed class FileDownloader
         var partPath = item.TargetPath + ".part";
         var existing = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
 
-        if (existing > 0 && item.Size <= 0)
+        if (!ShouldResume(item.Size, existing))
         {
-            Logger.Debug($"大小未知，丢弃可能残缺的临时文件 {Path.GetFileName(partPath)}");
-            _TryDelete(partPath);
-            existing = 0;
-        }
+            if (existing > 0)
+                Logger.Debug($"丢弃临时文件 {Path.GetFileName(partPath)}（期望 {item.Size}，实际 {existing}）");
 
-        // .part 超过期望大小说明它来自另一次不同的下载，直接丢弃
-        if (existing > 0 && item.Size > 0 && existing > item.Size)
-        {
-            Logger.Warn($"丢弃异常大小的临时文件 {Path.GetFileName(partPath)}（{existing} > {item.Size}）");
             _TryDelete(partPath);
             existing = 0;
         }

@@ -187,6 +187,16 @@ public static class Logger
     private static string? _currentFile;
     private static DateTime _currentDate = DateTime.MinValue;
 
+    /// <summary>单个日志文件的软上限。超过就换下一段，避免一个文件涨到几十 MB。</summary>
+    private const long MaxFileBytes = 8 * 1024 * 1024;
+
+    /// <summary>日志保留天数。更早的文件在切换日期时清掉。</summary>
+    private const int RetainDays = 7;
+
+    private static int _segment;
+    private static long _currentSize;
+    private static DateTime _lastCleanup = DateTime.MinValue;
+
     public static event Action<string>? OnLog;
 
     public static void Info(string message) => Write("INFO", message);
@@ -209,13 +219,28 @@ public static class Logger
             try
             {
                 Directory.CreateDirectory(Paths.LogDir);
+
                 if (_currentDate.Date != now.Date || _currentFile is null)
                 {
                     _currentDate = now;
-                    _currentFile = Path.Combine(Paths.LogDir, $"LLCL-{now:yyyyMMdd}.log");
+                    _segment = 0;
+                    _currentSize = 0;
+                    _currentFile = BuildLogPath(now, 0);
+                    CleanupOldLogs(now);
                 }
 
-                File.AppendAllText(_currentFile, line + Environment.NewLine, Encoding.UTF8);
+                // 超过上限就开新的一段：LLCL-20261129.1.log、.2 …
+                // 不分段的话单日日志能涨到几十 MB，导诊断包和打开都很吃力。
+                if (_currentSize > MaxFileBytes)
+                {
+                    _segment++;
+                    _currentSize = 0;
+                    _currentFile = BuildLogPath(now, _segment);
+                }
+
+                var bytes = Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
+                File.AppendAllText(_currentFile!, line + Environment.NewLine, Encoding.UTF8);
+                _currentSize += bytes;
             }
             catch
             {
@@ -230,5 +255,43 @@ public static class Logger
         System.Diagnostics.Debug.WriteLine(line);
     }
 
+    internal static string BuildLogPath(DateTime date, int segment)
+        => Path.Combine(Paths.LogDir, segment == 0
+            ? $"LLCL-{date:yyyyMMdd}.log"
+            : $"LLCL-{date:yyyyMMdd}.{segment}.log");
+
+    /// <summary>每天首次写入时清掉超过保留期的日志，避免目录无限增长。</summary>
+    private static void CleanupOldLogs(DateTime now)
+    {
+        if (_lastCleanup.Date == now.Date) return;
+        _lastCleanup = now;
+
+        try
+        {
+            var cutoff = now.Date.AddDays(-RetainDays);
+
+            foreach (var file in Directory.GetFiles(Paths.LogDir, "LLCL-*.log"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+
+                // 文件名形如 LLCL-20261129 或 LLCL-20261129.3
+                var stamp = name.Length >= 13 ? name[5..13] : string.Empty;
+                if (!DateTime.TryParseExact(stamp, "yyyyMMdd", null,
+                        System.Globalization.DateTimeStyles.None, out var date))
+                    continue;
+
+                if (date < cutoff)
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+        }
+        catch
+        {
+            // 清理失败不影响写日志
+        }
+    }
+
 }
+
 

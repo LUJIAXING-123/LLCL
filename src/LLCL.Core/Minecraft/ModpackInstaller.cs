@@ -832,7 +832,7 @@ public static class ModpackInstaller
     /// 把相对路径拼到根目录下，并校验结果仍在根目录内，
     /// 防止压缩包里的 ../ 造成路径穿越。
     /// </summary>
-    private static string? SafeCombine(string root, string relative)
+    internal static string? SafeCombine(string root, string relative)
     {
         var full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
         var rootFull = Path.GetFullPath(root);
@@ -1090,4 +1090,5 @@ public static class ModpackInstaller
         return null;
     }
 }
+
 
