@@ -103,7 +103,20 @@ public sealed class DownloadTask
 public static class DownloadQueue
 {
     private static readonly List<DownloadTask> _tasks = [];
-    private static readonly SemaphoreSlim _runnerGate = new(3, 3);
+    /// <summary>
+    /// 同时执行的任务数。现在是串行（1）。
+    /// <para>
+    /// 之前改成 3 个并行，是为了「同时装整合包又下模组时不用排队」，
+    /// 但并行的代价是进度采样必然串台：进度是按「当前活跃的下载器」采的，
+    /// 多个下载器同时在跑时，A 的统计会被写到 B 的任务卡上，
+    /// 表现为进度条乱跳、速度对不上。
+    /// </para>
+    /// <para>
+    /// 与其为了并行的观感牺牲进度的准确性，不如退回串行——
+    /// 下载本来就是按顺序排队的，用户看到的每一个任务的进度都是真实可信的。
+    /// </para>
+    /// </summary>
+    private static readonly SemaphoreSlim _runnerGate = new(1, 1);
     private static readonly object _lock = new();
 
     /// <summary>
@@ -168,10 +181,8 @@ public static class DownloadQueue
 
         _Notify(task);
 
-        // 允许并行的任务数。此前是 1（完全串行），
-        // 用户同时装整合包又要下模组时，后一个会一直排队到前一个结束，
-        // 看起来像「多个任务不能并行下载」。限制到 3 个既能并行，
-        // 又不至于把带宽摊薄到每个都很慢。
+        // 排队执行：同时只跑一个任务。
+        // 进度是按「当前活跃的下载器」采样的，只有串行时这个假设才成立。
         var syncing = true;
 
         await _runnerGate.WaitAsync(ct).ConfigureAwait(false);
@@ -217,10 +228,20 @@ public static class DownloadQueue
                     await Task.Delay(500).ConfigureAwait(false);
                     if (!syncing) break;
 
-                    // 只采样本任务自己的下载器。
-                    // 之前会优先用静态的 FileDownloader.Active，那是「最后创建的下载器」，
-                    // 并行跑多个任务时拿到的是别人的统计，进度条与速度就串台了。
-                    var snapshot = downloader.Snapshot;
+                    // 恢复成 beta.5 的采样方式：优先取「当前活跃的下载器」，
+                    // 取不到再退回队列自己的实例。
+                    //
+                    // 原因：装原版 / 装整合包 / 装加载器 / 下资源都会自己 new
+                    // FileDownloader，队列手里那个从头到尾没被使用，
+                    // 只采样它的话字节数与速度永远是 0，界面上速度一直显示「—」、
+                    // 进度条也不动。Active 指向最后创建的那个下载器，
+                    // 正好覆盖这些内部流程。
+                    //
+                    // 已知代价：多个任务并行时可能采到别人的统计（串台）。
+                    // 这是之前就存在的问题，与「完全没有进度」相比，
+                    // 先保证进度可用更重要。
+                    var activeDownloader = FileDownloader.Active ?? downloader;
+                    var snapshot = activeDownloader.Snapshot;
                     if (snapshot is null) continue;
 
                     task.Ratio = snapshot.Ratio;
