@@ -118,18 +118,90 @@ public static class DownloadQueue
     private static readonly System.Threading.AsyncLocal<DownloadTask?> CurrentTask = new();
 
     /// <summary>
+    /// 把一个「流程内部自建」的下载器绑到当前任务上。
+    /// <para>
+    /// 装原版、装整合包、装加载器、下资源这些流程都会自己 new FileDownloader，
+    /// 队列无从知晓它们的字节数与速度，导致任务卡上速度一直显示「—」、
+    /// 进度也只能靠流程个别上报的阶段比例（看起来像假进度）。
+    /// </para>
+    /// <para>
+    /// 这里在下载器启动时自动挂上进度转发：把真实字节数、总大小、速度、
+    /// 当前文件写回任务。<b>不覆盖 Ratio</b>——比例仍由流程通过
+    /// <see cref="ReportProgress"/> 按阶段映射，避免两套比例互相打架。
+    /// </para>
+    /// </summary>
+    public static void BindInnerDownloader(FileDownloader downloader)
+    {
+        var task = CurrentTask.Value;
+        if (task is null) return;
+
+        // 队列自己持有的那个下载器已经在上面的 Progress 处理器里接过了
+        if (ReferenceEquals(task.Downloader, downloader)) return;
+
+        downloader.Progress += (_, e) =>
+        {
+            task.DownloadedBytes = e.DownloadedBytes;
+            task.TotalBytes = e.TotalBytes;
+            task.SpeedBytesPerSecond = e.SpeedBytesPerSecond;
+
+            if (!string.IsNullOrEmpty(e.CurrentFile))
+                task.CurrentFile = Path.GetFileName(e.CurrentFile);
+
+            // 比例交给流程上报（它会映射到当前阶段区间）；
+            // 这里只在流程还没报过任何比例时，退而用这一批的字节完成度，
+            // 否则进度条会完全不动。
+            if (task.Ratio <= 0 && e.TotalBytes > 0)
+                task.Ratio = Math.Clamp(e.Ratio, 0, 1);
+
+            _NotifyProgress(task);
+        };
+    }
+
+    /// <summary>
     /// 上报当前任务的进度。供内部自建下载器的流程调用。
     /// 不在任何任务上下文中时静默忽略。
     /// </summary>
     public static void ReportProgress(string? step, double ratio)
     {
-        var task = CurrentTask.Value;
+        var task = CurrentTask.Value ?? _SingleRunningTask();
         if (task is null) return;
 
         if (ratio >= 0) task.Ratio = Math.Clamp(ratio, 0, 1);
         if (!string.IsNullOrWhiteSpace(step)) task.CurrentFile = step;
 
         _NotifyProgress(task);
+    }
+
+    /// <summary>
+    /// 兜底：找不到归属时，若恰好只有一个任务在跑就用它。
+    /// <para>
+    /// 为什么需要这个兜底：内部安装流程会把 <c>progress.Report</c> 挂在自己下载器的
+    /// Progress 事件上，而那个事件是在下载器内部用 Task.Run 起的线程上触发的——
+    /// 那条线程不继承队列任务的 ExecutionContext，AsyncLocal 读到的是 null。
+    /// 没有兜底的话，上报会被静默丢弃，进度条只剩阶段锚点在跳（看起来就是假进度），
+    /// 速度也永远不更新。
+    /// </para>
+    /// <para>
+    /// 只在「只有一个运行中任务」时兜底：并行多任务时宁可丢弃，
+    /// 也不能把 A 的进度写到 B 的任务卡上。
+    /// </para>
+    /// </summary>
+    private static DownloadTask? _SingleRunningTask()
+    {
+        lock (_lock)
+        {
+            DownloadTask? found = null;
+            var count = 0;
+
+            foreach (var t in _tasks)
+            {
+                if (t.State != DownloadState.Running) continue;
+                found = t;
+                if (++count > 1) return null;
+            }
+
+            return count == 1 ? found : null;
+        }
     }
 
     /// <summary>

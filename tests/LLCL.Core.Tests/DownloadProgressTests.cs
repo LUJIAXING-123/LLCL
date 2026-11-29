@@ -77,4 +77,44 @@ public class DownloadProgressTests
         // 不应抛异常，也不应影响任何任务
         DownloadQueue.ReportProgress("无上下文", 0.5);
     }
+
+    [Fact]
+    public async Task 从其它线程上报也能落到唯一运行的任务上()
+    {
+        Paths.ResolveWritableRoot();
+
+        // 这是真实场景：内部安装流程把 progress.Report 挂在下载器的 Progress 事件上，
+        // 而那个事件在下载器内部 Task.Run 起的线程上触发——那条线程不继承
+        // 队列任务的 ExecutionContext，AsyncLocal 读到 null。
+        // 没有兜底的话上报会被静默丢弃，进度条只剩阶段锚点（看起来是假进度）、
+        // 速度也永远不更新。
+        var observed = new List<double>();
+
+        void Handler(DownloadTask t)
+        {
+            if (t.Title != "跨线程上报测试") return;
+            observed.Add(t.Ratio);
+        }
+
+        DownloadQueue.ProgressUpdated += Handler;
+
+        try
+        {
+            await DownloadQueue.RunAsync("跨线程上报测试", DownloadTaskKind.Other,
+                async (_, ct) =>
+                {
+                    // 刻意切到别的线程再上报
+                    await Task.Run(() => DownloadQueue.ReportProgress("后台线程", 0.42), ct);
+                    await Task.Delay(30, ct);
+                }, default);
+        }
+        finally
+        {
+            DownloadQueue.ProgressUpdated -= Handler;
+        }
+
+        Assert.Contains(observed, r => Math.Abs(r - 0.42) < 0.001);
+
+        DownloadQueue.PruneFinished();
+    }
 }
