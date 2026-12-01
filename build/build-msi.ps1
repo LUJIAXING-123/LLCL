@@ -77,13 +77,18 @@ if (-not (Test-Path (Join-Path $PublishDir 'LLCL.exe'))) {
 #
 # 这里把预发布阶段与序号编码进第 4 段：
 #   dev.N -> 0+N     beta.N -> 100+N     preview.N -> 200+N
-#   rc.N  -> 300+N   正式版 -> 保留三段（不再加第 4 段）
+#   rc.N  -> 300+N   正式版 -> 900
+#
+# 正式版必须也用四段。Windows Installer 逐段比较版本号，
+# 缺失的段按 0 处理——若正式版输出三段 "1.0.0"，会被当成 1.0.0.0，
+# 反而比同版本的 beta（1.0.0.101）更旧，装过 beta 的用户永远升不上正式版。
+# 取 900 是为了高于所有预发布阶段的编码（rc 最大到 399）。
 $baseVersion = ($Version -split '-')[0]
 $segments = @($baseVersion -split '\.' | Select-Object -First 3)
 while ($segments.Count -lt 3) { $segments += '0' }
 $baseVersion = $segments -join '.'
 
-$msiVersion = $baseVersion
+$msiVersion = "$baseVersion.900"
 if ($Version -match '-(dev|beta|preview|rc)\.(\d+)$') {
     $stageName = $matches[1]
     $stageNumber = [int]$matches[2]

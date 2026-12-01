@@ -19,15 +19,16 @@
 # ============================================================
 
 {
-  "major": 0,
-  "minor": 1,
-  "patch": 3,
+  "major": 1,
+  "minor": 0,
+  "patch": 0,
   "stage": "beta",
-  "stageNumber": 6,
+  "stageNumber": 1,
   "productName": "LL Craft Launcher",
   "productShortName": "LLCL",
   "company": "LL STUDIO"
 }
+
 
 
 
