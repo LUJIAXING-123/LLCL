@@ -104,13 +104,42 @@ public sealed class EasyTierCore : IDisposable
             return configured;
 
         if (installed.Count > 0)
-            return installed.OrderByDescending(v => v).First();
+            // 按版本号比较，不能按字符串。
+            // 字符串排序下 "2.9.1" 会排在 "2.10.0" 前面（逐字符 '9' > '1'），
+            // 装了新版内核反而退回旧的。
+            return installed.OrderByDescending(ParseVersionSafe).First();
 
         // 无本地内核：下载最新版
         var latest = await GetLatestVersionAsync(ct).ConfigureAwait(false) ?? "2.6.4";
         progress?.Report(("下载 EasyTier 内核", 0.05));
         await InstallVersionAsync(latest, progress, ct).ConfigureAwait(false);
         return latest;
+    }
+
+    /// <summary>
+    /// 把版本字符串解析成可比较的值。
+    /// 不能直接用版本字符串排序（"2.9.1" &gt; "2.10.0"），也不能用 System.Version
+    /// （它要求 major.minor 至少两段且不接受预发布后缀），
+    /// 这里按「数字段逐段比较 + 段数兜底」实现。
+    /// </summary>
+    internal static string ParseVersionSafe(string version)
+    {
+        // 取前四段数字，每段补零到 5 位，拼成定长字符串以便字典序等于版本序。
+        // 例如 2.10.0 -> 00002.00010.00000.00000，2.9.1 -> 00002.00009.00001.00000
+        var parts = new int[4];
+
+        var text = version.TrimStart('v', 'V');
+        var dash = text.IndexOfAny(['-', '+']);
+        if (dash > 0) text = text[..dash];
+
+        var segments = text.Split('.');
+        for (var i = 0; i < parts.Length && i < segments.Length; i++)
+        {
+            var digits = new string(segments[i].TakeWhile(char.IsDigit).ToArray());
+            parts[i] = int.TryParse(digits, out var n) ? Math.Clamp(n, 0, 99999) : 0;
+        }
+
+        return string.Join('.', parts.Select(p => p.ToString("D5")));
     }
 
     public static List<string> GetInstalledVersions()

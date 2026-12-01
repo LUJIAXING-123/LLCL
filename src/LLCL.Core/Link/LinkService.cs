@@ -261,7 +261,16 @@ public sealed class LinkService : IAsyncDisposable
     /// <param name="displayName">显示昵称。</param>
     /// <param name="mcPort">Minecraft 局域网世界端口（可手动填写）。</param>
     /// <param name="ct">取消令牌。</param>
-    public async Task<bool> CreateRoomAsync(string displayName, int mcPort, CancellationToken ct = default)
+    public Task<bool> CreateRoomAsync(string displayName, int mcPort, CancellationToken ct = default)
+        => CreateRoomCoreAsync(displayName, mcPort, null, ct);
+
+    /// <summary>
+    /// 创建房间（带房间码复用）。
+    /// <paramref name="reuseCode"/> 非空时沿用同一个房间码，网络名与密钥不变，
+    /// 用于内核崩溃后的自动重连——否则会生成全新房间，原来的加入者全部被踢。
+    /// </summary>
+    private async Task<bool> CreateRoomCoreAsync(string displayName, int mcPort, RoomCode? reuseCode,
+        CancellationToken ct)
     {
         if (Interlocked.Exchange(ref _busy, 1) == 1)
         {
@@ -271,7 +280,7 @@ public sealed class LinkService : IAsyncDisposable
 
         try
         {
-            return await _CreateRoomCoreAsync(displayName, mcPort, ct).ConfigureAwait(false);
+            return await _CreateRoomCoreAsync(displayName, mcPort, reuseCode, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -279,7 +288,8 @@ public sealed class LinkService : IAsyncDisposable
         }
     }
 
-    private async Task<bool> _CreateRoomCoreAsync(string displayName, int mcPort, CancellationToken ct)
+    private async Task<bool> _CreateRoomCoreAsync(string displayName, int mcPort, RoomCode? reuseCode,
+        CancellationToken ct)
     {
         DisplayName = string.IsNullOrWhiteSpace(displayName) ? "Player" : displayName.Trim();
 
@@ -291,6 +301,13 @@ public sealed class LinkService : IAsyncDisposable
         }
 
         HostPort = mcPort;
+
+        // 记住房主的游戏端口。
+        // 之前这个字段只在「加入房间」时赋值，房主分支从来没写过，
+        // 于是内核崩溃后重连会用默认的 25565 去建房——端口错了，
+        // 好友那边也连不上，而且新房间会生成全新的网络名与密钥，
+        // 原来的加入者被永久踢出。
+        _joinedPort = mcPort;
 
         try
         {
@@ -307,7 +324,9 @@ public sealed class LinkService : IAsyncDisposable
             _SetState(LinkState.Creating, "正在创建房间");
 
             var version = await EasyTierCore.EnsureInstalledAsync(null, ct).ConfigureAwait(false);
-            var code = RoomCode.Generate(mcPort);
+
+            // 重连时沿用原房间码，保证网络名与密钥不变，好友不用换码
+            var code = reuseCode ?? RoomCode.Generate(mcPort);
 
             await _core.StartAsync(version, code, true, DisplayName, mcPort, ct).ConfigureAwait(false);
 
@@ -708,7 +727,10 @@ public sealed class LinkService : IAsyncDisposable
         // 若无条件继续重建，会拉起刚被杀掉的内核、甚至拿空房间码去加入，
         // 弹一句「房间码无效」——这正是「崩溃后点离开，房间又自己回来了」。
         var wasHost = IsHost;
-        var roomCode = _joinedCode;
+
+        // 房主也要留住房间码：重连时沿用同一个网络名与密钥，
+        // 否则好友手里的房间码会立刻失效，全员被踢。
+        var roomCode = wasHost ? CurrentRoomCode : _joinedCode;
 
         _SetState(LinkState.Error, "联机内核已退出，正在尝试重连…");
         _ = Task.Run(async () =>
@@ -731,11 +753,22 @@ public sealed class LinkService : IAsyncDisposable
                     return;
                 }
 
-                var ok = wasHost
-                    ? await CreateRoomAsync(DisplayName, _joinedPort, CancellationToken.None)
-                        .ConfigureAwait(false)
-                    : await JoinRoomAsync(roomCode!, DisplayName, null,
-                        CancellationToken.None).ConfigureAwait(false);
+                bool ok;
+                if (wasHost)
+                {
+                    // 尽量复用原房间码；解析失败（房间码结构变了/为空）才新建
+                    var reuse = string.IsNullOrWhiteSpace(roomCode)
+                        ? null
+                        : RoomCode.Parse(roomCode, out _);
+
+                    ok = await CreateRoomCoreAsync(DisplayName, _joinedPort, reuse, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    ok = await JoinRoomAsync(roomCode!, DisplayName, null, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
 
                 Logger.Info(ok ? "联机会话已自动重建" : "联机会话自动重建失败");
             }

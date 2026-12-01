@@ -71,6 +71,30 @@ public sealed partial class SettingsPage : Page
 
     private static void Save() => LauncherConfig.Current.Save();
 
+    /// <summary>
+    /// 应用代理设置。只在失焦 / 回车时调用——逐字符调 SetProxy 会反复重建
+    /// HttpClient，把正在跑的下载全部打断。
+    /// </summary>
+    private static void ApplyProxy(string? text)
+    {
+        var trimmed = text?.Trim() ?? string.Empty;
+        var config = LauncherConfig.Current;
+
+        if (config.ProxyUrl == trimmed) return;
+
+        config.ProxyUrl = trimmed;
+        Save();
+
+        try
+        {
+            LLCL.Core.Net.Http.SetProxy(trimmed.Length == 0 ? null : trimmed);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"应用代理失败: {ex.Message}");
+        }
+    }
+
     private static ToggleSwitch CreateToggle(string header, bool value, Action<bool> apply)
     {
         var toggle = new ToggleSwitch { Header = header, IsOn = value };
@@ -367,24 +391,16 @@ public sealed partial class SettingsPage : Page
             PlaceholderText = "http://127.0.0.1:7890",
             Text = config.ProxyUrl
         };
-        proxy.TextChanged += (_, _) =>
+        // 失焦（或按回车）才生效，不要用 TextChanged：
+        // 每敲一个字符就 SetProxy 会重建 HttpClient，打断所有在途请求（下载直接断流），
+        // 并且每敲一下同步写一次配置文件。
+        proxy.LostFocus += (_, _) => ApplyProxy(proxy.Text);
+        proxy.KeyDown += (_, e) =>
         {
-            config.ProxyUrl = proxy.Text.Trim();
-            Save();
-
-            // 立即生效，不用重启
-            try
-            {
-                LLCL.Core.Net.Http.SetProxy(
-                    string.IsNullOrWhiteSpace(config.ProxyUrl) ? null : config.ProxyUrl);
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn($"应用代理失败: {ex.Message}");
-            }
+            if (e.Key == Windows.System.VirtualKey.Enter) ApplyProxy(proxy.Text);
         };
         panel.Children.Add(proxy);
-        panel.Children.Add(Hint("仅影响启动器自身的下载与查询，不影响游戏。"));
+        panel.Children.Add(Hint("仅影响启动器自身的下载与查询，不影响游戏。填写后离开输入框即生效。"));
 
         // ---------- 分类型下载源 ----------
         panel.Children.Add(Header("下载源"));
@@ -550,11 +566,26 @@ public sealed partial class SettingsPage : Page
             Text = config.CustomMinecraftDir ?? Paths.MinecraftDir,
             PlaceholderText = Path.Combine(Paths.LauncherDir, Paths.MinecraftFolderName)
         };
-        mcDirBox.TextChanged += (_, _) =>
+        // 同样是失焦生效：用 TextChanged 时输入到一半就会把下载写到错误目录，
+        // 而且清空输入框不会还原默认值，要重启才一致。
+        void ApplyGameDir(string text)
         {
-            config.CustomMinecraftDir = string.IsNullOrWhiteSpace(mcDirBox.Text) ? null : mcDirBox.Text.Trim();
-            if (config.CustomMinecraftDir is not null) Paths.SetMinecraftDir(config.CustomMinecraftDir);
+            var trimmed = text?.Trim() ?? string.Empty;
+
+            config.CustomMinecraftDir = trimmed.Length == 0 ? null : trimmed;
+
+            // 清空时必须回退到默认目录，否则运行时仍指着上一份自定义路径
+            Paths.SetMinecraftDir(config.CustomMinecraftDir is null
+                ? Path.Combine(Paths.LauncherDir, Paths.MinecraftFolderName)
+                : config.CustomMinecraftDir);
+
             Save();
+        }
+
+        mcDirBox.LostFocus += (_, _) => ApplyGameDir(mcDirBox.Text);
+        mcDirBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter) ApplyGameDir(mcDirBox.Text);
         };
         panel.Children.Add(mcDirBox);
         panel.Children.Add(new TextBox
