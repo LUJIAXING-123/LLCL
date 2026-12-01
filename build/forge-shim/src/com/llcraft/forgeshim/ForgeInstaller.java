@@ -73,7 +73,20 @@ public final class ForgeInstaller
         System.out.println("[LLCL] install profile loaded");
 
         applyMirror(install);
-        dropMojmaps(install);
+
+        // 不再剔除任何 processor，完整执行官方安装链。
+        //
+        // 之前按「参数里出现 MOJMAP 字样」剔除，一次误删了两个 processor：
+        //   processor 4  DOWNLOAD_MOJMAPS  —— 本来想删的就是它
+        //   processor 5  MERGE_MAPPING     —— 参数里带 {MOJMAPS}，被同一条规则误伤
+        // 而 processor 5 是唯一产出 mappings-merged.txt 的步骤，
+        // 删掉之后后面的 jarsplitter / renaming 全都找不到该文件，
+        // 安装器直接报 FileNotFoundException: ...-mappings-merged.txt。
+        //
+        // 正确做法要么精准只删 4，但删了 4 之后 5 的 --right {MOJMAPS} 又没数据来源，
+        // 一样会失败。所以这里干脆保留完整链路：牺牲几十 MB 的 mojmaps 下载，
+        // 换取安装成功率。镜像仍然生效，实际下载速度不受影响。
+        // （想省那点流量，需要改安装器内部数据结构把 MOJMAPS 指向空映射，风险高，不做。）
 
         Class<?> callbackClass = Class.forName("net.minecraftforge.installer.actions.ProgressCallback");
         Object monitor = callbackClass.getField("TO_STD_OUT").get(null);
@@ -154,67 +167,6 @@ public final class ForgeInstaller
         if (field != null) field.set(target, value);
     }
 
-    /** 从处理链里剔除 mojmaps 相关项。 */
-    private static void dropMojmaps(Object install)
-    {
-        try
-        {
-            Field field = findField(install.getClass(), "processors");
-            if (field == null) return;
-
-            Object value = field.get(install);
-            if (!(value instanceof List)) return;
-
-            List<?> list = (List<?>) value;
-            List<Object> kept = new ArrayList<Object>();
-            int dropped = 0;
-
-            for (Object item : list)
-            {
-                if (item == null) continue;
-                if (looksLikeMojmaps(item)) { dropped++; continue; }
-                kept.add(item);
-            }
-
-            @SuppressWarnings("unchecked")
-            List<Object> mutable = (List<Object>) value;
-            mutable.clear();
-            mutable.addAll(kept);
-
-            System.out.println("[LLCL] dropped " + dropped + " mojmaps processor(s)");
-        }
-        catch (Throwable t)
-        {
-            System.out.println("[LLCL] mojmaps filter skipped: " + t);
-        }
-    }
-
-    private static boolean looksLikeMojmaps(Object processor)
-    {
-        try
-        {
-            Method argsMethod = processor.getClass().getMethod("getArgs");
-            Object args = argsMethod.invoke(processor);
-            if (args instanceof String[])
-            {
-                for (String a : (String[]) args)
-                {
-                    if (a != null && a.toUpperCase().contains("MOJMAP")) return true;
-                }
-            }
-
-            Method jarMethod = processor.getClass().getMethod("getJar");
-            Object jar = jarMethod.invoke(processor);
-            if (jar != null && jar.toString().toUpperCase().contains("MOJMAP")) return true;
-        }
-        catch (Throwable ignored)
-        {
-            // 结构不符就当作普通项
-        }
-
-        return false;
-    }
-
     private static Field findField(Class<?> type, String name)
     {
         Class<?> current = type;
@@ -252,4 +204,5 @@ public final class ForgeInstaller
         return null;
     }
 }
+
 

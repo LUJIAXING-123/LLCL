@@ -31,6 +31,12 @@ public sealed class DownloadTask
     /// </summary>
     public bool IsIndeterminate { get; internal set; }
 
+    /// <summary>
+    /// 是否有「流程内部自建的下载器」正在向本任务供数。
+    /// 有的话，队列的兜底采样要让位，否则会覆盖掉内部流程算好的阶段进度。
+    /// </summary>
+    internal bool HasInnerProgress { get; set; }
+
     public DateTime StartedAt { get; } = DateTime.Now;
 
     /// <summary>
@@ -185,9 +191,20 @@ public static class DownloadQueue
         // 进度是按「当前活跃的下载器」采样的，只有串行时这个假设才成立。
         var syncing = true;
 
-        await _runnerGate.WaitAsync(ct).ConfigureAwait(false);
+        // WaitAsync 必须在 try 里面。
+        // 放在外面时，用户在「排队等待」阶段点取消会直接抛 OperationCanceledException，
+        // 根本进不到 finally，任务就永远停在 Idle：没有终态、PruneFinished 清不掉、
+        // HasActiveTask 一直是 true，后续所有下载都被判为「有任务在跑」。
+        var acquired = false;
+
         try
         {
+            await _runnerGate.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+
+            // 串行执行，这里就是「当前唯一在跑的任务」
+            _runningTask = task;
+
             // 进入实际下载前先校正全局暂停标志：
             // 只剩已完成/已取消的任务时，队列本身不该是暂停状态，
             // 否则本次新建的下载器会立刻卡在暂停等待里。
@@ -227,6 +244,10 @@ public static class DownloadQueue
                 {
                     await Task.Delay(500).ConfigureAwait(false);
                     if (!syncing) break;
+
+                    // 兜底采样：流程自己 new 的下载器已经通过 BindInnerDownloader
+                    // 直接供数时，这里让位，避免两套机制互相覆盖比例。
+                    if (task.HasInnerProgress) continue;
 
                     // 恢复成 beta.5 的采样方式：优先取「当前活跃的下载器」，
                     // 取不到再退回队列自己的实例。
@@ -298,23 +319,30 @@ public static class DownloadQueue
         {
             syncing = false;
 
+            // 清掉当前任务引用，避免后续无关流程把统计写到这个任务上
+            _runningTask = null;
+
             // 被取消的任务不要再报「已完成」：上面的 try 分支可能已经走过，
             // 这里再兜一次，确保终态一定是 Canceled。
             if (task.Cts?.IsCancellationRequested == true && task.State == DownloadState.Completed)
+                task.State = DownloadState.Canceled;
+
+            // 排队阶段就被取消的任务：从未进入 Running，也没有 Cts，
+            // 这里必须补一个终态，否则它会永远停在 Idle。
+            if (task.State == DownloadState.Idle && ct.IsCancellationRequested)
                 task.State = DownloadState.Canceled;
 
             task.Cts?.Dispose();
             task.Cts = null;
 
             // 只有确实没有别的任务处于暂停时才放开全局闸门。
-            // 允许多任务并行后，这里如果无条件 Set，
-            // 任何一个任务结束都会把其他正在暂停的任务一起放开。
             lock (_lock)
             {
                 IsQueuePaused = _tasks.Any(t => t.State == DownloadState.Paused);
             }
 
-            _runnerGate.Release();
+            // 只有真正拿到闸门才释放，否则 SemaphoreSlim 会抛
+            if (acquired) _runnerGate.Release();
 
             // 终态必须广播一次，否则界面会停留在“下载中”
             _Notify(task);
@@ -323,6 +351,69 @@ public static class DownloadQueue
         // 把终态返回给调用方。用户取消是正常结束、不抛异常，
         // 调用方需要据此判断该显示「已完成」还是「已取消」。
         return task.State;
+    }
+
+    /// <summary>
+    /// 当前正在执行的任务。串行执行，所以同一时刻最多一个。
+    /// <para>
+    /// 用它把「流程内部自建下载器」的统计接回任务卡。
+    /// 刻意不用 AsyncLocal：下载器的 Progress 事件是在它自己 Task.Run 起的线程上触发的，
+    /// 那条线程不继承调用方的 ExecutionContext，AsyncLocal 读到的是 null
+    /// （之前就踩过这个坑，上报被静默丢弃、进度条只剩阶段锚点在跳）。
+    /// 串行前提下用一个静态引用既简单又不会串台。
+    /// </para>
+    /// </summary>
+    private static volatile DownloadTask? _runningTask;
+
+    /// <summary>
+    /// 上报当前任务的进度。供内部流程按阶段上报比例（例如 0.35 = 正在下文件）。
+    /// 串行执行，所以直接落到当前唯一在跑的任务；没有任务时静默忽略。
+    /// </summary>
+    public static void ReportProgress(string? step, double ratio)
+    {
+        var task = _runningTask;
+        if (task is null) return;
+
+        if (ratio >= 0) task.Ratio = Math.Clamp(ratio, 0, 1);
+        if (!string.IsNullOrWhiteSpace(step)) task.CurrentFile = step;
+
+        _NotifyProgress(task);
+    }
+
+    /// <summary>
+    /// 把一个「流程内部自建」的下载器绑到当前任务上。
+    /// <para>
+    /// 装原版、装整合包、装加载器、下资源都会自己 new FileDownloader，
+    /// 队列手里那个实例从头到尾没被使用。不绑的话任务卡上速度一直是「—」、
+    /// 字节数不动，只有流程偶尔上报的阶段比例在跳。
+    /// </para>
+    /// </summary>
+    public static void BindInnerDownloader(FileDownloader downloader)
+    {
+        var task = _runningTask;
+        if (task is null) return;
+
+        // 队列自己持有的那个下载器已经由 RunAsync 里的处理器接管了
+        if (ReferenceEquals(task.Downloader, downloader)) return;
+
+        downloader.Progress += (_, e) =>
+        {
+            task.DownloadedBytes = e.DownloadedBytes;
+            task.TotalBytes = e.TotalBytes;
+            task.SpeedBytesPerSecond = e.SpeedBytesPerSecond;
+
+            if (!string.IsNullOrEmpty(e.CurrentFile))
+                task.CurrentFile = Path.GetFileName(e.CurrentFile);
+
+            // 标记「已有内部下载器在供数」，让 500ms 的兜底采样让位，
+            // 避免两套机制互相覆盖比例。
+            task.HasInnerProgress = true;
+
+            if (task.Ratio <= 0 && e.TotalBytes > 0)
+                task.Ratio = Math.Clamp(e.Ratio, 0, 1);
+
+            _NotifyProgress(task);
+        };
     }
 
     /// <summary>

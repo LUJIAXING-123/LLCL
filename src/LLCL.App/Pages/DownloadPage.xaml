@@ -397,12 +397,14 @@
                     <StackPanel Grid.Row="3" Spacing="8">
                         <!-- 没有前置时整块收起 -->
                         <StackPanel x:Name="DetailDependencySection" Spacing="4" Visibility="Collapsed">
-                            <TextBlock Text="前置模组（可勾选一并下载）" FontSize="13" FontWeight="SemiBold" />
-                            <ListView x:Name="DetailDependencyList" SelectionMode="None" MaxHeight="120">
+                            <TextBlock Text="前置模组（点击查看详情）" FontSize="13" FontWeight="SemiBold" />
+                            <ListView x:Name="DetailDependencyList" SelectionMode="None" MaxHeight="120"
+                                      IsItemClickEnabled="True" ItemClick="DetailDependency_ItemClick">
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="local:DependencyItem">
-                                        <CheckBox Content="{x:Bind Label}"
-                                                  IsChecked="{x:Bind IsChecked, Mode=TwoWay}" MinWidth="0" />
+                                        <TextBlock Text="{x:Bind Label}" TextDecorations="Underline"
+                                                   Margin="0,4"
+                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>

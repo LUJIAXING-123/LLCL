@@ -134,27 +134,19 @@ public sealed class SponsorItem
     public string Amount { get; init; } = string.Empty;
 }
 
-/// <summary>可勾选的前置模组条目。</summary>
-public sealed class DependencyItem : System.ComponentModel.INotifyPropertyChanged
+/// <summary>
+/// 前置模组条目。只用于展示与跳转，不再提供勾选安装。
+/// <para>
+/// 勾选安装会连带下载一堆模组，而前置的版本与兼容性由整合包决定，
+/// 启动器替用户自动选版本并不可靠——误勾就会下错版本、装进不该装的实例。
+/// 现在改成点击跳转到对应平台的项目页，让用户自己看清再决定。
+/// </para>
+/// </summary>
+public sealed class DependencyItem
 {
     public string ProjectId { get; init; } = string.Empty;
     public string Label { get; init; } = string.Empty;
     public bool IsRequired { get; init; }
-
-    private bool _isChecked;
-
-    public bool IsChecked
-    {
-        get => _isChecked;
-        set
-        {
-            if (_isChecked == value) return;
-            _isChecked = value;
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsChecked)));
-        }
-    }
-
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 }
 
 public sealed class LanItem

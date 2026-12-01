@@ -73,7 +73,9 @@ public static class GameLaunchService
         onStage?.Invoke(new LaunchStage("正在检查游戏文件…", 0.18));
 
         var versionJson = Path.Combine(Paths.VersionsDir, versionId, versionId + ".json");
-        if (!File.Exists(versionJson))
+        var versionInstalled = File.Exists(versionJson);
+
+        if (!versionInstalled)
         {
             var confirm = new ContentDialog
             {
@@ -90,6 +92,40 @@ public static class GameLaunchService
 
             onStage?.Invoke(new LaunchStage("正在下载游戏文件…", 0.24));
             await VanillaInstaller.InstallAsync(versionId, Paths.VersionsDir, null);
+        }
+        else if (LauncherConfig.Current.AutoRepairFiles)
+        {
+            // 这个开关以前是纯摆设：全仓只有「定义」和「设置页 UI」，从没被任何启动代码读过。
+            // 结果库缺了、jar 损坏了都静默放行，游戏崩在启动阶段，用户完全不知道原因。
+            //
+            // VanillaInstaller 本身就是「已存在且校验通过就跳过、缺失或哈希不符才补」的语义，
+            // 直接在这里跑一次即可，不会重复下载全部文件。
+            onStage?.Invoke(new LaunchStage("正在校验游戏文件…", 0.20));
+
+            try
+            {
+                var repairLog = new Progress<(string step, double ratio)>(p =>
+                    onStage?.Invoke(new LaunchStage($"校验文件：{p.step}", 0.20 + p.ratio * 0.06)));
+
+                await Task.Run(() =>
+                    VanillaInstaller.InstallAsync(versionId, Paths.VersionsDir, repairLog))
+                    .ConfigureAwait(true);
+
+                Logger.Info("[启动] 文件校验完成");
+            }
+            catch (Exception ex)
+            {
+                // 校验/补全失败不该拦住启动：缺的文件可能不影响这次运行，
+                // 真起不来还有后面的崩溃分析兜底。
+                Logger.Warn($"[启动] 文件校验失败，继续启动: {ex.Message}");
+            }
+        }
+
+        // 补齐后仍然没有版本 JSON，说明补全也没救回来
+        if (!File.Exists(versionJson))
+        {
+            return new LaunchResult(false, true,
+                "版本文件缺失且自动补全失败。请在下载页重新安装该版本，或在设置中检查网络与下载源。");
         }
 
         // ---------- 3. 选择 Java ----------
@@ -173,7 +209,15 @@ public static class GameLaunchService
         {
             Logger.Info("[启动] 5/7 启动进程");
             onStage?.Invoke(new LaunchStage("正在启动游戏…", 0.48));
-            process = await GameLauncher.LaunchAsync(versionId, gameDir, options);
+
+            // LaunchAsync 的函数体是纯同步的（没有任何 await）：
+            // 里面要做 VersionLoader.Load（递归读 JSON）、BuildClassPath（遍历库 + File.Exists）、
+            // CreateVirtualAssets（逐个复制资源）和 Process.Start。
+            // 直接在 UI 上下文里 await 它，等于把这些全跑在界面线程上，
+            // 表现就是点「启动」后窗口无响应几秒到十几秒。
+            // 这里显式切到线程池执行。
+            process = await Task.Run(() => GameLauncher.LaunchAsync(versionId, gameDir, options))
+                .ConfigureAwait(true);
         }
         catch (Exception ex)
         {

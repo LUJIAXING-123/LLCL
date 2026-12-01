@@ -202,6 +202,11 @@ public sealed class FileDownloader
         _resumeGate.Set();
         State = DownloadState.Running;
 
+        // 若这条流程属于某个队列任务，把自己的实时统计接上去。
+        // 装原版 / 装整合包 / 装加载器 / 下资源都是内部自建下载器，
+        // 不接的话任务卡上既没有速度、字节数也不动，进度看着像假的。
+        DownloadQueue.BindInnerDownloader(this);
+
         // 若有文件大小未知（例如加载器安装器 URL 不提供 size），
         // 先做 HEAD 探测补全大小，避免界面一直显示“未知”。
         // 关键：必须并行探测且带短超时。串行探测在不可达源上会逐个等 20 秒，

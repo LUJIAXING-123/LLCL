@@ -741,7 +741,8 @@ public sealed partial class DownloadPage : Page
         try
         {
             string newId = string.Empty;
-            await DownloadQueue.RunAsync($"安装 {CurrentLoaderName()} {loaderVersion}", DownloadTaskKind.Loader,
+            var loaderState = await DownloadQueue.RunAsync(
+                $"安装 {CurrentLoaderName()} {loaderVersion}", DownloadTaskKind.Loader,
                 async (_, token) =>
                 {
                     // 原版未安装时先临时装一份，供加载器读取 jar 与 libraries；
@@ -767,6 +768,14 @@ public sealed partial class DownloadPage : Page
                         DeleteVanillaIfRedundant(mcDir, mc, newId);
                     }
                 }, cts.Token, mc);
+
+            // 取消不抛异常，只是返回 Canceled。不检查的话会在用户取消后
+            // 仍然写出「✓ 安装完成」，还把半成品记成上次启动版本。
+            if (loaderState == DownloadState.Canceled)
+            {
+                SetStatus("已取消安装");
+                return;
+            }
 
             SetStatus($"✓ {newId} 安装完成");
             SelectedText.Text = $"已安装 {newId}";
@@ -989,6 +998,36 @@ public sealed partial class DownloadPage : Page
         DetailDownloadButton.IsEnabled = true;
     }
 
+    /// <summary>
+    /// 点击前置模组，打开对应平台的项目页。
+    /// <para>
+    /// 以前这里是勾选框，勾上就会连带下载。问题在于前置该用哪个版本、
+    /// 是否与当前整合包兼容，启动器判断不可靠；让用户自己去页面看清再决定更稳妥。
+    /// </para>
+    /// </summary>
+    private void DetailDependency_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not DependencyItem dep) return;
+        if (string.IsNullOrWhiteSpace(dep.ProjectId)) return;
+
+        var isCurseForge = _detailCard?.Source == "CurseForge";
+
+        // CurseForge 用数字 projectId 时 /mc-mods/project/{id} 是稳定跳转路径；
+        // Modrinth 的 /mod/{id} 也接受项目 ID，两个都不用再查接口。
+        var url = isCurseForge
+            ? $"https://www.curseforge.com/minecraft/mc-mods/project/{dep.ProjectId}"
+            : $"https://modrinth.com/mod/{dep.ProjectId}";
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"打开前置项目页失败 {url}: {ex.Message}");
+        }
+    }
+
     private void DetailBack_Click(object sender, RoutedEventArgs e)
     {
         CloseResourceDetail();
@@ -1138,8 +1177,7 @@ public sealed partial class DownloadPage : Page
             {
                 ProjectId = dep.ProjectId,
                 Label = $"{(dep.IsRequired ? "必需" : "可选")} · {name ?? dep.ProjectId}",
-                IsRequired = dep.IsRequired,
-                IsChecked = dep.IsRequired
+                IsRequired = dep.IsRequired
             });
         }
 
@@ -1182,17 +1220,6 @@ public sealed partial class DownloadPage : Page
             var versionId = await PickTargetVersionAsync();
             if (versionId is null) return;
 
-            // 一并下载用户勾选的前置
-            var checkedDeps = (DetailDependencyList.ItemsSource as IEnumerable<DependencyItem> ?? [])
-                .Where(d => d.IsChecked)
-                .ToList();
-
-            var gameVersion = FirstGameVersion(_detailFile.GameVersions);
-            if (gameVersion is "未标注版本") gameVersion = null;
-            var loader = DetailLoaderCombo.SelectedItem as string;
-            if (loader is "不限") loader = null;
-            var isCurseForge = _detailCard.Source == "CurseForge";
-
             var mainFile = _detailFile;
             var progress = MakeProgress();
 
@@ -1204,24 +1231,15 @@ public sealed partial class DownloadPage : Page
             var cts = _cts;
             if (cts is null) return;
 
-            // 必须走下载队列，否则不会出现在「下载任务」列表里，
-            // 也无法暂停、取消或看到进度。
+            // 只下主文件。
+            // 前置不再自动勾选安装：前置的版本与兼容性由整合包决定，
+            // 启动器替用户挑版本并不可靠，误装会把错误版本的模组装进实例。
+            // 需要前置时在详情页点开对应项目自行确认。
             var finalState = await DownloadQueue.RunAsync(
                 $"下载 {mainFile.FileName}", DownloadTaskKind.Resource,
                 async (_, token) =>
                 {
                     await ResourceService.DownloadToVersionAsync(mainFile, versionId, type, progress, token);
-
-                    foreach (var dep in checkedDeps)
-                    {
-                        var files = isCurseForge
-                            ? await ResourceService.GetCurseForgeFilesAsync(dep.ProjectId, gameVersion, loader, token)
-                            : await ResourceService.GetModrinthFilesAsync(dep.ProjectId, gameVersion, loader, token);
-
-                        var pick = files.FirstOrDefault();
-                        if (pick is not null)
-                            await ResourceService.DownloadToVersionAsync(pick, versionId, type, progress, token);
-                    }
                 },
                 cts.Token,
                 versionId);
@@ -1232,9 +1250,7 @@ public sealed partial class DownloadPage : Page
                 return;
             }
 
-            DetailStatus.Text = checkedDeps.Count > 0
-                ? $"已下载到版本「{versionId}」，含 {checkedDeps.Count} 个前置"
-                : $"已下载到版本「{versionId}」";
+            DetailStatus.Text = $"已下载到版本「{versionId}」";
         }
         catch (OperationCanceledException)
         {
@@ -2094,11 +2110,19 @@ public sealed partial class DownloadPage : Page
 
         try
         {
-            await DownloadQueue.RunAsync($"安装 {_selectedVersion}", DownloadTaskKind.Vanilla,
+            var vanillaState = await DownloadQueue.RunAsync($"安装 {_selectedVersion}", DownloadTaskKind.Vanilla,
                 async (_, token) =>
                 {
                     await VanillaInstaller.InstallAsync(_selectedVersion!, Paths.VersionsDir, progress, token);
                 }, cts.Token, _selectedVersion);
+
+            // 取消返回 Canceled 而不抛异常：此时不能把版本记成上次启动目标，
+            // 否则下次启动默认选中一个没装完的版本，直接失败。
+            if (vanillaState == DownloadState.Canceled)
+            {
+                SetStatus("已取消安装");
+                return;
+            }
 
             LauncherConfig.Current.LastInstance = _selectedVersion;
             LauncherConfig.Current.Save();
@@ -2227,11 +2251,17 @@ public sealed partial class DownloadPage : Page
             var file = _resourceFiles[0];
             var type = _selectedResource.Type;
 
-            await DownloadQueue.RunAsync($"下载 {file.FileName}", DownloadTaskKind.Resource,
+            var resourceState = await DownloadQueue.RunAsync($"下载 {file.FileName}", DownloadTaskKind.Resource,
                 async (_, token) =>
                 {
                     await ResourceService.DownloadToVersionAsync(file, targetVersion, type, progress, token);
                 }, targetVersion: targetVersion);
+
+            if (resourceState == DownloadState.Canceled)
+            {
+                SetStatus("已取消下载");
+                return;
+            }
 
             SetStatus($"✓ 已下载 {file.FileName} 到 {targetVersion}");
         }
@@ -2517,9 +2547,15 @@ public sealed partial class DownloadPage : Page
             // 这里<b>不要</b>写日志：之前误把状态行改成 SetStatus 后，
             // 日志被「339.2 MB / 339.2 MB」这类重复行刷到几 MB，
             // 既拖慢界面也把真正有用的信息淹没了。
-            // 只做一件事：把「无量化进度」状态同步给任务卡。
-            // 约定：ratio < 0 表示该阶段没有进度可言（例如运行 Forge 安装器）。
+            //
+            // 两件事：
+            // 1. 把阶段比例转给当前任务（ratio >= 0 时）。
+            //    装原版 / 装整合包 / 装加载器都会这么做，进度条才有阶段推进。
+            // 2. 约定：ratio < 0 表示该阶段没有进度可言（例如运行 Forge 安装器），
+            //    切成滚动条。
             var indeterminate = p.ratio < 0;
+
+            if (!indeterminate) DownloadQueue.ReportProgress(p.step, p.ratio);
 
             DownloadQueue.SetIndeterminate(indeterminate ? p.step : null);
         });

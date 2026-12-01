@@ -190,7 +190,10 @@ public sealed class GameLauncher
             if (!string.IsNullOrWhiteSpace(extra)) args.Add(extra);
 
         Logger.Info($"启动版本 {versionId}，Java: {javaExe}");
-        Logger.Info("参数: " + string.Join(" ", args));
+
+        // 参数里有 --accessToken / --uuid / --clientId，是明文凭据。
+        // 日志会落盘并保留 7 天，导出诊断包时也会带上，记录前必须脱敏。
+        Logger.Info("参数: " + Diagnostics.DiagnosticsExporter.Redact(string.Join(" ", args)));
 
         var psi = new System.Diagnostics.ProcessStartInfo
         {
