@@ -64,6 +64,14 @@ public sealed partial class VersionSettingsPage : Page
 
     private void Show(string tag)
     {
+        // 模组分区自带 ListView，不能塞进 StackPanel + ScrollViewer 里
+        // （嵌套滚动会让列表既不能滚动也刷不出来），单独挂载。
+        if (tag == "mods")
+        {
+            SettingsFrame.Content = new ModsPanel(_versionId);
+            return;
+        }
+
         var panel = new StackPanel { Spacing = 16 };
 
         switch (tag)
@@ -520,86 +528,6 @@ public sealed partial class VersionSettingsPage : Page
         {
             Logger.Warn($"复制失败: {ex.Message}");
         }
-    }
-
-    #endregion
-
-    #region mods 管理
-
-    private void BuildMods(StackPanel panel)
-    {
-        // 与 PCL 一致：默认共享 .minecraft/mods，开启版本隔离后使用 versions/<id>/mods
-        var modsDir = Path.Combine(_settings.GetGameDir(_versionId), "mods");
-        Directory.CreateDirectory(modsDir);
-
-        var decision = VersionIsolation.Resolve(_versionId);
-        panel.Children.Add(Hint(
-            $"当前为{(decision.Isolated ? "版本隔离" : "共享")}模式（{decision.ReasonText}），mod 目录：{modsDir}"));
-
-        panel.Children.Add(Header("已安装的 mod"));
-        var files = Directory.GetFiles(modsDir, "*.jar")
-            .Concat(Directory.GetFiles(modsDir, "*.jar.disabled"))
-            .Select(Path.GetFileName)
-            .Where(n => n is not null)
-            .OrderBy(n => n)
-            .ToList();
-
-        if (files.Count == 0)
-        {
-            panel.Children.Add(Hint("此版本还没有安装任何 mod。可在“下载 - 社区资源”中搜索并安装。"));
-        }
-        else
-        {
-            var list = new ListView { MaxHeight = 320, SelectionMode = ListViewSelectionMode.Single };
-            foreach (var file in files) list.Items.Add(file);
-
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
-
-            var toggleButton = new Button { Content = "启用 / 禁用" };
-            toggleButton.Click += async (_, _) =>
-            {
-                if (list.SelectedItem is not string selected) return;
-                var full = Path.Combine(modsDir, selected);
-                try
-                {
-                    if (full.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase))
-                        File.Move(full, full[..^".disabled".Length], true);
-                    else
-                        File.Move(full, full + ".disabled", true);
-                    Show("mods");
-                }
-                catch (Exception ex)
-                {
-                    await ShowAsync("操作失败", ex.Message);
-                }
-            };
-
-            var deleteButton = new Button { Content = "删除" };
-            deleteButton.Click += async (_, _) =>
-            {
-                if (list.SelectedItem is not string selected) return;
-                if (!await ConfirmAsync("删除 mod", $"确定删除 {selected} 吗？")) return;
-                try
-                {
-                    File.Delete(Path.Combine(modsDir, selected));
-                    Show("mods");
-                }
-                catch (Exception ex)
-                {
-                    await ShowAsync("删除失败", ex.Message);
-                }
-            };
-
-            actions.Children.Add(toggleButton);
-            actions.Children.Add(deleteButton);
-
-            panel.Children.Add(list);
-            panel.Children.Add(actions);
-        }
-
-        var openButton = new Button { Content = "打开 mods 目录", Margin = new Thickness(0, 8, 0, 0) };
-        openButton.Click += (_, _) => OpenPath(modsDir);
-        panel.Children.Add(openButton);
     }
 
     #endregion

@@ -59,6 +59,7 @@
                         <FontIcon Glyph="&#xE909;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
@@ -87,4 +88,5 @@
         </NavigationView>
     </Grid>
 </Window>
+
 

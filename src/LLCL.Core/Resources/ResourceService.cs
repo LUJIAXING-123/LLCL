@@ -60,6 +60,15 @@ public sealed class ResourceFile
 
     /// <summary>该文件声明的前置依赖。</summary>
     public IReadOnlyList<ResourceDependency> Dependencies { get; init; } = [];
+
+    /// <summary>所属项目 ID（下载后写进 .llcl-meta.json，供模组管理页追溯来源）。</summary>
+    public string? ProjectId { get; init; }
+
+    /// <summary>来源平台名：Modrinth / CurseForge。</summary>
+    public string? SourceName { get; init; }
+
+    /// <summary>项目 slug（Modrinth 的可读标识）。</summary>
+    public string? Slug { get; init; }
 }
 
 /// <summary>资源的前置依赖项。</summary>
@@ -358,7 +367,12 @@ public static class ResourceService
                         Loaders = obj["loaders"] is JsonArray ld
                             ? string.Join(", ", ld.Select(v => v?.GetValue<string>() ?? string.Empty))
                             : null,
-                        Dependencies = deps.Where(d => !string.IsNullOrEmpty(d.ProjectId)).ToList()
+                        Dependencies = deps.Where(d => !string.IsNullOrEmpty(d.ProjectId)).ToList(),
+
+                        // 记下来源，安装后写进 .llcl-meta.json
+                        ProjectId = projectId,
+                        SourceName = "Modrinth",
+                        Slug = projectId
                     });
 
                     if (primary) break;
@@ -515,7 +529,11 @@ public static class ResourceService
                 GameVersions = obj["gameVersions"] is JsonArray gv
                     ? string.Join(", ", gv.Select(v => v?.GetValue<string>() ?? string.Empty))
                     : null,
-                Dependencies = deps
+                Dependencies = deps,
+
+                // 记下来源，安装后写进 .llcl-meta.json
+                ProjectId = projectId,
+                SourceName = "CurseForge"
             });
         }
 
@@ -584,6 +602,17 @@ public static class ResourceService
                 Size = file.Size
             }
         ], ct).ConfigureAwait(false);
+
+        // 记录来源，供模组管理页展示与以后的「检查更新」使用。
+        // 只写 .llcl-meta.json，不改 jar 本身；失败不影响安装。
+        if (type == ResourceType.Mod)
+        {
+            var projectId = file.ProjectId;
+            var source = file.SourceName;
+            var slug = file.Slug;
+
+            Minecraft.ModScanner.RecordInstall(versionId, file.FileName, projectId, source, slug);
+        }
 
         progress?.Report(("下载完成", 1.0));
         return target;
