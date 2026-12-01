@@ -8,9 +8,26 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace LLCL.Pages;
 
 /// <summary>列表里的一个模组条目，把 <see cref="ModEntry"/> 映射成可绑定字段。</summary>
-public sealed class ModItem
+public sealed class ModItem : System.ComponentModel.INotifyPropertyChanged
 {
     public ModEntry Entry { get; init; } = new();
+
+    private bool _isSelected;
+
+    /// <summary>批量操作用的勾选状态。</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
     public string DisplayName => Entry.DisplayName;
 
@@ -179,6 +196,11 @@ public sealed partial class ModsPanel : UserControl
             EmptyHint.Visibility = Visibility.Collapsed;
             ModList.Visibility = Visibility.Visible;
         }
+
+        // 重新筛选后旧的勾选已经不在列表里了，按钮状态要跟着复位，
+        // 否则会出现「列表里一个没选，但『启用所选』还能点」。
+        SelectAllBox.IsChecked = false;
+        UpdateSelectionState();
     }
 
     private void ShowEmpty(string message)
@@ -193,6 +215,248 @@ public sealed partial class ModsPanel : UserControl
     #region 交互
 
     private void FilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyFilter();
+
+    #region 批量操作
+
+    private void RowCheck_Changed(object sender, RoutedEventArgs e) => UpdateSelectionState();
+
+    private void SelectAll_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_ready) return;
+
+        var select = SelectAllBox.IsChecked == true;
+
+        // 只作用于当前筛选结果：用户筛出「已禁用」再全选，
+        // 不该把已经启用的也勾上
+        foreach (var item in _items) item.IsSelected = select;
+
+        UpdateSelectionState();
+    }
+
+    private void UpdateSelectionState()
+    {
+        var selected = _items.Count(i => i.IsSelected);
+
+        EnableSelectedButton.IsEnabled = selected > 0;
+        DisableSelectedButton.IsEnabled = selected > 0;
+
+        SelectionText.Text = selected == 0 ? string.Empty : $"已选 {selected} 个";
+    }
+
+    private async void EnableSelected_Click(object sender, RoutedEventArgs e)
+        => await ApplyBatchAsync(true);
+
+    private async void DisableSelected_Click(object sender, RoutedEventArgs e)
+        => await ApplyBatchAsync(false);
+
+    private async Task ApplyBatchAsync(bool enabled)
+    {
+        var selected = _items.Where(i => i.IsSelected).Select(i => i.Entry).ToList();
+        if (selected.Count == 0) return;
+
+        // 已经是目标状态的不必动，避免无谓的文件改名
+        var targets = selected.Where(m => m.IsEnabled != enabled).ToList();
+
+        if (targets.Count == 0)
+        {
+            await ShowMessageAsync("没有需要修改的",
+                $"选中的 {selected.Count} 个模组已经是「{(enabled ? "启用" : "禁用")}」状态。");
+            return;
+        }
+
+        LoadingRing.IsActive = true;
+        try
+        {
+            var (ok, failed) = ModScanner.SetEnabledMany(targets, enabled);
+
+            _all = await Task.Run(() => ModScanner.Scan(_versionId));
+            ApplyFilter();
+            UpdateSummary();
+            UpdateSelectionState();
+
+            if (failed > 0)
+            {
+                await ShowMessageAsync("部分未成功",
+                    $"已{(enabled ? "启用" : "禁用")} {ok} 个，{failed} 个失败。\n\n" +
+                    "失败通常是文件正被游戏或其他程序占用，关闭后重试即可。");
+            }
+        }
+        finally
+        {
+            LoadingRing.IsActive = false;
+        }
+    }
+
+    #endregion
+
+    #region 检查更新
+
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (_all.Count == 0) return;
+
+        var tracked = _all.Count(m => !string.IsNullOrWhiteSpace(m.ProjectId));
+        if (tracked == 0)
+        {
+            await ShowMessageAsync("无法检查更新",
+                "这个实例里的模组都没有记录来源（不是通过启动器安装的）。\n\n" +
+                "没有项目 ID 就无法查询平台，硬猜会给出错误的更新建议。\n" +
+                "用「下载」页重新安装即可开始记录来源。");
+            return;
+        }
+
+        CheckUpdatesButton.IsEnabled = false;
+        LoadingRing.IsActive = true;
+
+        List<ModUpdateInfo> report;
+        try
+        {
+            var progress = new Progress<(string step, double ratio)>(p =>
+            {
+                SummaryText.Text = p.ratio >= 0
+                    ? $"{p.step}…（{p.ratio:P0}）"
+                    : $"{p.step}…";
+            });
+
+            report = await ModUpdateService.CheckAsync(_versionId, _all, progress);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "检查模组更新失败");
+            await ShowMessageAsync("检查失败", ex.Message);
+            return;
+        }
+        finally
+        {
+            LoadingRing.IsActive = false;
+            CheckUpdatesButton.IsEnabled = true;
+            UpdateSummary();
+        }
+
+        var updates = report.Where(r => r.HasUpdate).ToList();
+
+        if (updates.Count == 0)
+        {
+            var skipped = report.Count(r => r.LatestFile is null);
+            await ShowMessageAsync("已是最新",
+                skipped > 0
+                    ? $"检查了 {report.Count} 个模组，没有可用更新。\n其中 {skipped} 个在平台上找不到适配当前版本的构建。"
+                    : $"检查了 {report.Count} 个模组，都是最新版本。");
+            return;
+        }
+
+        await ShowUpdateDialogAsync(updates);
+    }
+
+    private async Task ShowUpdateDialogAsync(List<ModUpdateInfo> updates)
+    {
+        var checks = updates.Select(u => new ModUpdateChoice
+        {
+            Info = u,
+            IsSelected = true,
+            Text = $"{u.Mod.DisplayName}：{u.StatusText}"
+        }).ToList();
+
+        var list = new ListView
+        {
+            ItemsSource = checks,
+            SelectionMode = ListViewSelectionMode.None,
+            MaxHeight = 360
+        };
+
+        // 模板放在 XAML 资源里，不用运行时 XamlReader.Load——
+        // 运行时解析失败只会抛一个没上下文的 XamlParseException，很难查。
+        list.ItemTemplate = (DataTemplate)Resources["UpdateChoiceTemplate"];
+
+        var dialog = new ContentDialog
+        {
+            Title = $"发现 {updates.Count} 个模组可更新",
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "取消勾选可跳过某个模组。更新会下载新文件并删除旧文件。",
+                        FontSize = 12,
+                        TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current
+                            .Resources["TextFillColorSecondaryBrush"]
+                    },
+                    list
+                }
+            },
+            PrimaryButtonText = "更新所选",
+            CloseButtonText = "取消",
+            // 默认按钮放在「取消」：批量更新会删旧文件，
+            // 不该因为用户顺手按了个回车就整批执行。
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var chosen = checks.Where(c => c.IsSelected).Select(c => c.Info).ToList();
+        if (chosen.Count == 0) return;
+
+        await ApplyUpdatesAsync(chosen);
+    }
+
+    private async Task ApplyUpdatesAsync(List<ModUpdateInfo> chosen)
+    {
+        LoadingRing.IsActive = true;
+        var ok = 0;
+        var failed = new List<string>();
+
+        try
+        {
+            for (var i = 0; i < chosen.Count; i++)
+            {
+                var item = chosen[i];
+                var latest = item.LatestFile;
+                if (latest is null) continue;
+
+                var index = i;
+                var progress = new Progress<(string step, double ratio)>(p =>
+                    SummaryText.Text = p.ratio >= 0
+                        ? $"更新 {item.Mod.DisplayName}（{index + 1}/{chosen.Count}）{p.ratio:P0}"
+                        : $"更新 {item.Mod.DisplayName}…");
+
+                try
+                {
+                    await ModScanner.ApplyUpdateAsync(_versionId, item.Mod, latest, progress);
+                    ok++;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(ex, $"更新模组失败 {item.Mod.FileName}");
+                    failed.Add($"{item.Mod.DisplayName}：{ex.Message}");
+                }
+            }
+
+            _all = await Task.Run(() => ModScanner.Scan(_versionId));
+            ApplyFilter();
+            UpdateSummary();
+        }
+        finally
+        {
+            LoadingRing.IsActive = false;
+        }
+
+        if (failed.Count == 0)
+        {
+            await ShowMessageAsync("更新完成", $"已更新 {ok} 个模组。");
+        }
+        else
+        {
+            await ShowMessageAsync("部分更新失败",
+                $"成功 {ok} 个，失败 {failed.Count} 个：\n\n" + string.Join("\n", failed.Take(5)));
+        }
+    }
+
+
+    #endregion
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
@@ -324,5 +588,35 @@ public sealed partial class ModsPanel : UserControl
         await dialog.ShowAsync();
     }
 
+
     #endregion
 }
+
+/// <summary>
+/// 更新对话框里的一行。
+/// 用普通类 + INotifyPropertyChanged 而不是 record：
+/// 勾选状态要能双向绑回，record 没有通知。
+/// </summary>
+public sealed class ModUpdateChoice : System.ComponentModel.INotifyPropertyChanged
+{
+    private bool _isSelected;
+
+    public ModUpdateInfo Info { get; init; } = new();
+
+    public string Text { get; init; } = string.Empty;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            PropertyChanged?.Invoke(this,
+                new System.ComponentModel.PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+}
+

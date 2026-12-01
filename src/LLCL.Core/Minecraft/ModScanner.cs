@@ -162,6 +162,58 @@ public static class ModScanner
             .ToList();
     }
 
+    /// <summary>
+    /// 批量启用 / 禁用。
+    /// 返回成功与失败数量——个别文件被占用时不该让整批都失败。
+    /// </summary>
+    public static (int Succeeded, int Failed) SetEnabledMany(IEnumerable<ModEntry> mods, bool enabled)
+    {
+        var ok = 0;
+        var failed = 0;
+
+        foreach (var mod in mods)
+        {
+            if (SetEnabled(mod, enabled)) ok++;
+            else failed++;
+        }
+
+        return (ok, failed);
+    }
+
+    /// <summary>
+    /// 应用一次更新：下载新文件，成功后删除旧文件与旧元数据。
+    /// 返回新的文件路径；失败抛出，由调用方提示。
+    /// </summary>
+    public static async Task<string> ApplyUpdateAsync(string versionId, ModEntry mod,
+        Resources.ResourceFile latest, IProgress<(string step, double ratio)>? progress = null,
+        CancellationToken ct = default)
+    {
+        // 先下载到 mods 目录（ResourceService 会顺带写入来源元数据）
+        var newPath = await Resources.ResourceService
+            .DownloadToVersionAsync(latest, versionId, Resources.ResourceType.Mod, progress, ct)
+            .ConfigureAwait(false);
+
+        // 新旧文件名不同才删旧的：同名时上面已经是覆盖写入
+        if (!string.Equals(Path.GetFileName(newPath), mod.FileName, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (File.Exists(mod.FilePath)) File.Delete(mod.FilePath);
+
+                var modsDir = Path.GetDirectoryName(mod.FilePath);
+                if (modsDir is not null) RemoveMeta(modsDir, mod.FileName);
+            }
+            catch (Exception ex)
+            {
+                // 新文件已经装好，旧文件删不掉只是多留一个 jar，记日志即可，
+                // 不要把整次更新判为失败。
+                Logger.Warn($"更新后删除旧模组失败 {mod.FileName}: {ex.Message}");
+            }
+        }
+
+        return newPath;
+    }
+
     /// <summary>启用 / 禁用模组（改扩展名，不改内容）。</summary>
     public static bool SetEnabled(ModEntry mod, bool enabled)
     {

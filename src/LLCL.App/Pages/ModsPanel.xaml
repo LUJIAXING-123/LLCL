@@ -5,6 +5,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLCL.Pages">
 
+    <UserControl.Resources>
+        <!-- 更新对话框里的勾选行 -->
+        <DataTemplate x:Key="UpdateChoiceTemplate" x:DataType="local:ModUpdateChoice">
+            <CheckBox IsChecked="{x:Bind IsSelected, Mode=TwoWay}" MinWidth="0" Margin="0,4">
+                <TextBlock Text="{x:Bind Text}" TextWrapping="Wrap" FontSize="13" />
+            </CheckBox>
+        </DataTemplate>
+    </UserControl.Resources>
+
     <Grid Padding="24,8,24,24" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -24,27 +33,55 @@
         </StackPanel>
 
         <!-- 工具栏 -->
-        <Grid Grid.Row="1" ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+        <StackPanel Grid.Row="1" Spacing="8">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-            <ComboBox x:Name="FilterCombo" Grid.Column="0" MinWidth="120"
-                      SelectionChanged="FilterCombo_SelectionChanged">
-                <ComboBoxItem Content="全部" Tag="all" IsSelected="True" />
-                <ComboBoxItem Content="已启用" Tag="enabled" />
-                <ComboBoxItem Content="已禁用" Tag="disabled" />
-            </ComboBox>
+                <ComboBox x:Name="FilterCombo" Grid.Column="0" MinWidth="120"
+                          SelectionChanged="FilterCombo_SelectionChanged">
+                    <ComboBoxItem Content="全部" Tag="all" IsSelected="True" />
+                    <ComboBoxItem Content="已启用" Tag="enabled" />
+                    <ComboBoxItem Content="已禁用" Tag="disabled" />
+                </ComboBox>
 
-            <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="按名称 / 模组 ID / 文件名筛选"
-                     TextChanged="SearchBox_TextChanged" />
+                <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="按名称 / 模组 ID / 文件名筛选"
+                         TextChanged="SearchBox_TextChanged" />
 
-            <Button x:Name="OpenFolderButton" Grid.Column="2" Content="打开目录" Click="OpenFolder_Click" />
-            <Button x:Name="RefreshButton" Grid.Column="3" Content="刷新" Click="Refresh_Click" />
-        </Grid>
+                <Button x:Name="OpenFolderButton" Grid.Column="2" Content="打开目录" Click="OpenFolder_Click" />
+                <Button x:Name="RefreshButton" Grid.Column="3" Content="刷新" Click="Refresh_Click" />
+            </Grid>
+
+            <!-- 批量操作 -->
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <CheckBox x:Name="SelectAllBox" Grid.Column="0" Content="全选" MinWidth="0"
+                          Checked="SelectAll_Changed" Unchecked="SelectAll_Changed" />
+
+                <Button x:Name="EnableSelectedButton" Grid.Column="1" Content="启用所选"
+                        Click="EnableSelected_Click" IsEnabled="False" />
+                <Button x:Name="DisableSelectedButton" Grid.Column="2" Content="禁用所选"
+                        Click="DisableSelected_Click" IsEnabled="False" />
+
+                <TextBlock x:Name="SelectionText" Grid.Column="3" VerticalAlignment="Center"
+                           FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                <Button x:Name="CheckUpdatesButton" Grid.Column="5" Content="检查更新"
+                        Click="CheckUpdates_Click" />
+            </Grid>
+        </StackPanel>
 
         <!-- 列表 -->
         <Grid Grid.Row="2">
@@ -53,13 +90,18 @@
                     <DataTemplate x:DataType="local:ModItem">
                         <Grid ColumnSpacing="12" Padding="4,8" MaxWidth="860" HorizontalAlignment="Stretch">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="40" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <Grid Grid.Column="0" Width="40" Height="40">
+                            <CheckBox Grid.Column="0" MinWidth="0" VerticalAlignment="Center"
+                                      IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
+                                      Checked="RowCheck_Changed" Unchecked="RowCheck_Changed" />
+
+                            <Grid Grid.Column="1" Width="40" Height="40">
                                 <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
                                         CornerRadius="6"
                                         Visibility="{x:Bind IconPlaceholderVisibility}">
@@ -71,7 +113,7 @@
                                        Visibility="{x:Bind IconVisibility}" />
                             </Grid>
 
-                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind DisplayName}" FontSize="14" FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis" />
                                 <TextBlock Text="{x:Bind DisplaySubtitle}" FontSize="12"
@@ -82,12 +124,12 @@
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
 
-                            <ToggleSwitch Grid.Column="2" MinWidth="0" OnContent="启用" OffContent="禁用"
+                            <ToggleSwitch Grid.Column="3" MinWidth="0" OnContent="启用" OffContent="禁用"
                                           IsOn="{x:Bind IsEnabled, Mode=OneTime}"
                                           Toggled="ModToggle_Toggled"
                                           VerticalAlignment="Center" />
 
-                            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4"
+                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4"
                                         VerticalAlignment="Center">
                                 <Button Content="详情" Tag="{x:Bind}" Click="Detail_Click"
                                         Visibility="{x:Bind DetailVisibility}" />
@@ -113,3 +155,4 @@
         </Grid>
     </Grid>
 </UserControl>
+
