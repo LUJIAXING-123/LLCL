@@ -204,6 +204,7 @@ public static class DownloadQueue
 
             // 串行执行，这里就是「当前唯一在跑的任务」
             _runningTask = task;
+            _taskScope.Value = task;
 
             // 进入实际下载前先校正全局暂停标志：
             // 只剩已完成/已取消的任务时，队列本身不该是暂停状态，
@@ -321,6 +322,12 @@ public static class DownloadQueue
 
             // 清掉当前任务引用，避免后续无关流程把统计写到这个任务上
             _runningTask = null;
+            _taskScope.Value = null;
+
+            // HasInnerProgress 必须复位：
+            // 它一旦被置位就让兜底采样永久跳过，任务结束后若不复位，
+            // 这个任务对象被复用时（或后续流程误绑）会一直显示错误的进度源。
+            task.HasInnerProgress = false;
 
             // 被取消的任务不要再报「已完成」：上面的 try 分支可能已经走过，
             // 这里再兜一次，确保终态一定是 Canceled。
@@ -381,16 +388,38 @@ public static class DownloadQueue
     }
 
     /// <summary>
+    /// 当前任务的作用域。只有在这个作用域里创建的下载器才算「属于本任务」。
+    /// <para>
+    /// 与 <see cref="_runningTask"/> 的区别：_runningTask 是全局静态，任何流程都能看到它。
+    /// 这里用 AsyncLocal 记录「当前异步流是不是队列任务的 work」——
+    /// 启动补全、单独下载这类游离流程不在作用域内，不应该把进度写进别人的任务卡。
+    /// </para>
+    /// <para>
+    /// 只在 <see cref="BindInnerDownloader"/> 被调用的那一刻读取（那时还在流程自己的
+    /// 线程上，ExecutionContext 完整），不依赖它在下载器的 Progress 事件里可读。
+    /// </para>
+    /// </summary>
+    private static readonly System.Threading.AsyncLocal<DownloadTask?> _taskScope = new();
+
+    /// <summary>
     /// 把一个「流程内部自建」的下载器绑到当前任务上。
     /// <para>
     /// 装原版、装整合包、装加载器、下资源都会自己 new FileDownloader，
     /// 队列手里那个实例从头到尾没被使用。不绑的话任务卡上速度一直是「—」、
     /// 字节数不动，只有流程偶尔上报的阶段比例在跳。
     /// </para>
+    /// <para>
+    /// <b>只绑定队列任务作用域内的下载器。</b>
+    /// 不校验来源的话会出现跨流程串台：用户一边下载一边启动游戏时，
+    /// 启动前的「文件补全」也会 new FileDownloader，被绑到正在跑的下载任务上，
+    /// 补全的字节数和速度会写到下载卡里，且 HasInnerProgress 一旦置位就再也不复位，
+    /// 兜底采样永久让位。
+    /// </para>
     /// </summary>
     public static void BindInnerDownloader(FileDownloader downloader)
     {
-        var task = _runningTask;
+        // 只认作用域内的任务；游离流程（启动补全等）直接不绑
+        var task = _taskScope.Value;
         if (task is null) return;
 
         // 队列自己持有的那个下载器已经由 RunAsync 里的处理器接管了

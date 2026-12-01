@@ -232,6 +232,18 @@ public static class DiagnosticsExporter
             "$1***",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+        // 命令行形式：--accessToken <值>，用空格分隔而不是等号。
+        //
+        // 这一条是必须的：MC 的启动参数就是这种形式，而微软的 accessToken 是 JWT、
+        // 恰好被下面的 JWT 规则兜住，外置登录（authlib-injector）的 token 不是 JWT，
+        // 之前原样落进日志，导出诊断包时也就原样带出去。
+        // 除了 token，uuid / clientId 也一并遮掉——它们同样是账号凭据的一部分。
+        result = System.Text.RegularExpressions.Regex.Replace(
+            result,
+            "(--(?:accessToken|uuid|clientId|userType|xuid|access_token|refresh_token)\\s+)(\"[^\"]*\"|'[^']*'|\\S+)",
+            m => m.Groups[1].Value + "***",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
         // JWT 本体：三段 base64 用点连接，出现即替换（可能以其它键名或裸值出现）
         result = System.Text.RegularExpressions.Regex.Replace(
             result,
