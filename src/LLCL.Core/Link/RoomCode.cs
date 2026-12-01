@@ -9,13 +9,16 @@ namespace LLCL.Core.Link;
 /// 格式为 5 组 5 字符 + 1 组校验位，例如 <c>ABCDE-FGHIJ-KLMNO-PQRST-UVWXY-Z1</c>。
 /// 字符集使用 32 进制并剔除易混淆的 0/O/1/I，便于口头报码与手工输入。
 /// </para>
-/// <para>数据段 25 字符 = 125 bit，分配如下：</para>
+/// <para>数据段 25 字符 = 125 bit，分配如下（与实现一致）：</para>
 /// <list type="bullet">
 ///   <item>前 12 字符（60 bit）→ 网络名随机部分</item>
-///   <item>中间 8 字符（40 bit，取 32 bit）→ 网络密钥</item>
-///   <item>最后 5 字符（25 bit，取 16 bit）→ 游戏端口</item>
-///   <item>剩余位保留给未来扩展</item>
+///   <item>中间 8 字符（40 bit，全部作为密钥）→ 网络密钥</item>
+///   <item>最后 5 字符（25 bit，端口占高 16 bit，低 9 位留空）→ 游戏端口</item>
 /// </list>
+/// <para>
+/// 60 + 40 + 25 = 125，正好用满，没有「剩余位保留给未来扩展」。
+/// 早期注释写的是「密钥取 32 bit、剩余位保留」，与实现不符，已按实际改正。
+/// </para>
 /// </summary>
 public sealed record RoomCode(string FullCode, string NetworkName, string NetworkSecret, int Port)
 {

@@ -246,7 +246,10 @@ public sealed class GameLauncher
             // 读不到就用默认值，不影响启动
         }
 
-        return new Dictionary<string, string>(StringComparer.Ordinal)
+        // 收集 classpath 里缺失的库，供上层决定是否提示修复
+        var missingLibraries = new List<string>();
+
+        var placeholders = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["auth_player_name"] = options.Account.Name,
             ["auth_uuid"] = options.Account.UuidUndashed,
@@ -263,7 +266,8 @@ public sealed class GameLauncher
             ["natives_directory"] = Path.Combine(Paths.VersionsDir, rootId, "natives"),
             ["launcher_name"] = "LLCL",
             ["launcher_version"] = "3.0",
-            ["classpath"] = BuildClassPath(LoadChain(versionId)),
+            // 缺库不再静默剔除，收集起来交给上层提示修复
+            ["classpath"] = BuildClassPath(LoadChain(versionId), missingLibraries),
             ["library_directory"] = Paths.LibrariesDir,
             // Windows 的 classpath 分隔符必须是分号。
             // 用 Path.DirectorySeparatorChar 会得到反斜杠，一旦某个版本真的用到
@@ -276,7 +280,28 @@ public sealed class GameLauncher
             ["resolution_width"] = options.Width.ToString(),
             ["resolution_height"] = options.Height.ToString()
         };
+
+        if (missingLibraries.Count > 0)
+        {
+            LastMissingLibraries = missingLibraries;
+            Logger.Warn($"classpath 中有 {missingLibraries.Count} 个库缺失：" +
+                        string.Join(", ", missingLibraries.Take(5)) +
+                        (missingLibraries.Count > 5 ? " …" : string.Empty));
+        }
+        else
+        {
+            LastMissingLibraries = [];
+        }
+
+        return placeholders;
     }
+
+    /// <summary>
+    /// 上一次组装启动参数时缺失的库（相对路径）。
+    /// 用来在启动前提示用户「检测到 N 个文件缺失，是否修复」，
+    /// 而不是静默剔除后等游戏崩在 NoClassDefFoundError。
+    /// </summary>
+    public static List<string> LastMissingLibraries { get; private set; } = [];
 
     private static List<VersionJson> LoadChain(string versionId)
     {
@@ -300,7 +325,7 @@ public sealed class GameLauncher
         return chain;
     }
 
-    private static string BuildClassPath(List<VersionJson> chain)
+    private static string BuildClassPath(List<VersionJson> chain, List<string> missingLibraries)
     {
         var entries = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -326,8 +351,19 @@ public sealed class GameLauncher
                 if (path is null) continue;
 
                 var full = Path.Combine(Paths.LibrariesDir, path);
-                if (!File.Exists(full)) continue;
-                if (!seen.Add(Path.GetFileName(full))) continue;
+
+                // 缺文件不能再静默跳过：缺库会导致 NoClassDefFoundError，
+                // 而用户完全看不出原因。这里记下来，由上层决定是否提示修复。
+                if (!File.Exists(full))
+                {
+                    missingLibraries.Add(path);
+                    continue;
+                }
+
+                // 按「库坐标」去重，不能按文件名。
+                // 不同 group 下完全可能同名（例如两个库都叫 core-1.0.jar），
+                // 按文件名去重会把后一个误删，启动时报 NoSuchMethodError。
+                if (!seen.Add(lib.Coordinate?.ToString() ?? path)) continue;
                 entries.Add(full);
             }
         }

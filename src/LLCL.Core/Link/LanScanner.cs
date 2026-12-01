@@ -148,11 +148,74 @@ public sealed class LanScanner : IDisposable
         foreach (var common in new[] { 25565, 25566, 25567, 25568, 25569, 25570, 5555, 19132 })
             ports.Add(common);
 
+        // 候选主机：本机 + 本机所在子网的其它地址。
+        // 之前只 ping 127.0.0.1，别人电脑开的世界永远扫不到——
+        // 「扫描局域网」名不副实。这里按子网展开，限于 /24，并发受 _pingGate 限制。
+        var hosts = new List<IPAddress> { IPAddress.Loopback };
+        hosts.AddRange(_EnumerateSubnetHosts());
+
         foreach (var port in ports.Distinct())
         {
             if (ct.IsCancellationRequested) return;
-            await _TryPingAsync(IPAddress.Loopback, port, ct).ConfigureAwait(false);
+
+            foreach (var host in hosts)
+            {
+                if (ct.IsCancellationRequested) return;
+                await _TryPingAsync(host, port, ct).ConfigureAwait(false);
+            }
         }
+    }
+
+    /// <summary>
+    /// 枚举本机所在 IPv4 子网的其它主机（最多 /24，避免扫描过久）。
+    /// 拿不到本机地址时返回空列表，退化为只扫本机。
+    /// </summary>
+    private static List<IPAddress> _EnumerateSubnetHosts()
+    {
+        var result = new List<IPAddress>();
+
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up)
+                    continue;
+                if (nic.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    continue;
+
+                foreach (var info in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (info.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                        continue;
+
+                    var bytes = info.Address.GetAddressBytes();
+                    if (bytes[0] == 169 && bytes[1] == 254) continue; // 自动私有地址，扫了也没用
+
+                    var prefix = info.PrefixLength is > 0 and <= 24 ? info.PrefixLength : 24;
+
+                    // 只取所在 /24 网段（若掩码更短，仍限制在 /24 内）
+                    var network = (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8);
+
+                    for (uint host = 1; host <= 254; host++)
+                    {
+                        var addr = network | host;
+                        if (addr == BitConverter.ToUInt32(bytes.Reverse().ToArray(), 0)) continue;
+
+                        result.Add(new IPAddress(new[]
+                        {
+                            (byte)(addr >> 24), (byte)(addr >> 16), (byte)(addr >> 8), (byte)addr
+                        }));
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"枚举子网主机失败: {ex.Message}");
+        }
+
+        // 去重，避免多网卡重复扫描
+        return result.Distinct().ToList();
     }
 
     private static List<int> IPGlobalPropertiesListeners()
@@ -215,6 +278,11 @@ public sealed class LanScanner : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _pingGate.Dispose();
+
+        // 不要直接 Dispose 仍在使用的信号量：
+        // 扫描还在并发跑时 Dispose 会让等待中的 WaitAsync 抛 ObjectDisposedException，
+        // 而调用方通常没有捕获，整轮扫描直接炸掉。
+        // 这里只标记关闭，让正在跑的扫描自然收尾；信号量不持有非托管资源，
+        // 不 Dispose 没有副作用。
     }
 }

@@ -171,7 +171,25 @@ public static class VersionIsolation
             var dst = Path.Combine(target, sub);
             Directory.CreateDirectory(dst);
 
-            moved += CopyMissing(src, dst);
+            var copied = CopyMissing(src, dst);
+            moved += copied;
+
+            // 复制完再删源，否则两个位置各留一份，磁盘直接翻倍。
+            // 之前只复制不删，用户切一次隔离模式就多占一份空间，
+            // 而且之后改哪份都不确定。
+            // 只在「全部复制成功」时才删源：删一半留一半比占空间更糟。
+            if (copied > 0 && !HasMissing(src, dst))
+            {
+                try
+                {
+                    Directory.Delete(src, true);
+                    Logger.Info($"版本隔离迁移：已移除源目录 {src}");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"版本隔离迁移：删除源目录失败 {src}: {ex.Message}");
+                }
+            }
         }
 
         if (moved > 0)
@@ -210,6 +228,31 @@ public static class VersionIsolation
 
         return count;
     }
+
+    /// <summary>
+    /// 源目录里是否还有目标目录没覆盖到的文件。
+    /// 用来决定「迁移后能否安全删源」——还有漏的就别删，避免数据丢失。
+    /// </summary>
+    private static bool HasMissing(string sourceDir, string targetDir)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(sourceDir, file);
+                if (!File.Exists(Path.Combine(targetDir, relative))) return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex)
+        {
+            // 判断不了就当「还有遗漏」，保守保留源目录
+            Logger.Warn($"检查迁移完整性失败 {sourceDir}: {ex.Message}");
+            return true;
+        }
+    }
+
     /// <summary>该版本是否隔离（便捷方法）。</summary>
     public static bool IsIsolated(string versionId) => Resolve(versionId).Isolated;
 }

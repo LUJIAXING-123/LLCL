@@ -213,7 +213,7 @@ public sealed partial class DownloadPage : Page
         foreach (var type in types)
         {
             if (_resourceCache.TryGetValue(type, out var cached) &&
-                DateTime.Now < cached.Expire) continue;
+                !cached.IsExpired) continue;
 
             _ = Task.Run(async () =>
             {
@@ -231,7 +231,7 @@ public sealed partial class DownloadPage : Page
                     _resourceCache[type] = new ResourceCacheEntry
                     {
                         Hits = merged,
-                        Expire = DateTime.Now.AddMinutes(10)
+                        ExpireTick = Environment.TickCount64 + 10 * 60 * 1000
                     };
 
                     Logger.Info($"预热资源 {type}: {merged.Count} 条");
@@ -248,7 +248,16 @@ public sealed partial class DownloadPage : Page
     private sealed class ResourceCacheEntry
     {
         public List<ResourceHit> Hits { get; init; } = [];
-        public DateTime Expire { get; init; }
+
+        /// <summary>
+        /// 过期时刻，用 <see cref="Environment.TickCount64"/>（单调时钟）而不是 DateTime.Now。
+        /// 用户手动改系统时间、或从休眠恢复导致时间回拨时，
+        /// DateTime.Now 会倒退，「现在 &lt; 过期时刻」恒为真，缓存永远不过期——
+        /// 表现是资源页一直显示几天前的列表。
+        /// </summary>
+        public long ExpireTick { get; init; }
+
+        public bool IsExpired => Environment.TickCount64 > ExpireTick;
     }
 
     // 并发字典：预热任务在线程池写，界面线程同时读，普通 Dictionary 不安全
@@ -1560,7 +1569,7 @@ public sealed partial class DownloadPage : Page
                 (_resourceGameVersion is null) &&
                 (ResourceSourceCombo?.SelectedIndex ?? 0) == 0 &&
                 _resourceCache.TryGetValue(_resourceType, out var entry) &&
-                DateTime.Now < entry.Expire)
+                !entry.IsExpired)
             {
                 cached = entry.Hits;
             }
@@ -2071,6 +2080,12 @@ public sealed partial class DownloadPage : Page
         }
         finally
         {
+            // 本地整合包这条路径以前没有 finally 清理：
+            // 用户取消或失败后，versions 下会留下一个只铺了 overrides、
+            // 没有版本 JSON 的半成品目录，在版本列表里显示成「损坏」，
+            // 用户还得自己去删。
+            ModpackInstaller.CleanupArtifacts(instanceId, null, versionsRoot);
+
             RefreshTasks();
         }
     }
@@ -2255,7 +2270,7 @@ public sealed partial class DownloadPage : Page
                 async (_, token) =>
                 {
                     await ResourceService.DownloadToVersionAsync(file, targetVersion, type, progress, token);
-                }, targetVersion: targetVersion);
+                }, cts.Token, targetVersion);
 
             if (resourceState == DownloadState.Canceled)
             {
@@ -2623,6 +2638,7 @@ public sealed partial class DownloadPage : Page
 
     #endregion
 }
+
 
 
 

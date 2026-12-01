@@ -69,6 +69,9 @@ public sealed class FileDownloader
     private long _totalFiles;
     private long _lastSpeedTick;
     private long _lastSpeedBytes;
+
+    /// <summary>速度计算的串行化锁，避免多线程同时重算出现离谱峰值。</summary>
+    private readonly object _speedLock = new();
     private volatile int _speedLimitKb;
 
     private readonly object _gate = new();
@@ -630,18 +633,26 @@ public sealed class FileDownloader
 
             // 卡死保护：某些源会建立连接后一个字节都不发，
             // 单纯 await ReadAsync 会无限挂起，整个下载队列随之僵死。
-            // 连续 3 秒收不到数据就放弃当前源，交给上层切换到下一个。
+            //
+            // 超时不能用固定的 3 秒：镜像站在高峰期限速、或客户端刚建立连接时
+            // TCP 慢启动，3 秒内收不到数据很常见，直接判死会反复切换源，
+            // 反而让下载一直重来。
+            // 这里分两档：等首字节给 15 秒，之后每个数据块给 20 秒。
+            var stallTimeout = written > startOffset
+                ? TimeSpan.FromSeconds(20)
+                : TimeSpan.FromSeconds(15);
+
             int read;
             using (var stallCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                stallCts.CancelAfter(TimeSpan.FromSeconds(3));
+                stallCts.CancelAfter(stallTimeout);
                 try
                 {
                     read = await input.ReadAsync(buffer, stallCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    throw new IOException($"来源 {TimeSpan.FromSeconds(3).TotalSeconds:F0} 秒无数据，切换下一个源");
+                    throw new IOException($"来源 {stallTimeout.TotalSeconds:F0} 秒无数据，切换下一个源");
                 }
             }
 
@@ -692,14 +703,29 @@ public sealed class FileDownloader
 
     private void _RaiseProgress(string? currentFile)
     {
+        // _RaiseProgress 会被多个下载线程并发调用（每块数据都调一次），
+        // 而 _lastSpeedTick / _lastSpeedBytes 是普通的 long 字段：
+        // 不加锁时两个线程可能同时判定「到 500ms 了」，各自算一次，
+        // 后者用极小的 elapsed 去除，速度出现几十 GB/s 的离谱峰值。
         var now = Environment.TickCount64;
-        var elapsed = now - _lastSpeedTick;
         long speed = 0;
-        if (elapsed >= 500)
+
+        lock (_speedLock)
         {
-            speed = (Interlocked.Read(ref _downloaded) - _lastSpeedBytes) * 1000 / Math.Max(1, elapsed);
-            _lastSpeedTick = now;
-            _lastSpeedBytes = Interlocked.Read(ref _downloaded);
+            var elapsed = now - _lastSpeedTick;
+
+            // 分母至少 200ms，避免并发进入时 elapsed 被算成个位数毫秒
+            if (elapsed >= 500)
+            {
+                var downloaded = Interlocked.Read(ref _downloaded);
+                speed = (downloaded - _lastSpeedBytes) * 1000 / Math.Max(200, elapsed);
+
+                // 兜底：超过 1 GB/s 视为计算噪声，按上一次的值处理
+                if (speed < 0 || speed > 1_000_000_000) speed = 0;
+
+                _lastSpeedTick = now;
+                _lastSpeedBytes = downloaded;
+            }
         }
 
         try

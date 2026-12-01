@@ -43,7 +43,19 @@ public static class AssetManager
     }
 
     public static string GetObjectPath(string hash)
-        => Path.Combine(Paths.AssetsDir, "objects", hash[..2], hash);
+    {
+        // hash 来自资源索引 JSON。索引被截断或写入异常时可能是空串或短串，
+        // 直接切前两位会抛 ArgumentOutOfRangeException，把启动整个打断。
+        var safe = string.IsNullOrWhiteSpace(hash) ? string.Empty : hash.Trim();
+
+        if (safe.Length < 2)
+        {
+            Logger.Warn($"资源 hash 异常（长度 {safe.Length}），跳过该对象");
+            return string.Empty;
+        }
+
+        return Path.Combine(Paths.AssetsDir, "objects", safe[..2], safe);
+    }
 
     /// <summary>
     /// 旧版本（≤1.6）需要把资源映射到 resources 目录，现代版本使用 --assetsDir 直接访问。

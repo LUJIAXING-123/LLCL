@@ -284,6 +284,12 @@ public static class DownloadQueue
             task.Runner = work(downloader, linked.Token);
             await task.Runner.ConfigureAwait(false);
 
+            // 停掉 500ms 采样循环并等它退出。
+            // 之前只管创建不管回收：任务结束后它可能再跑一轮，
+            // 读到已清空的 _runningTask，或者把终态任务的进度又改一次。
+            syncing = false;
+            try { await syncTask.ConfigureAwait(false); } catch { }
+
             // 只有没被取消才算完成。
             // 用户点取消时，内部工作可能恰好已经执行完毕，
             // 若这里无条件写 Completed，界面会显示「已完成」而不是「已取消」，

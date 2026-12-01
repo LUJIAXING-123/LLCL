@@ -229,7 +229,17 @@ public static class LoaderInstaller
                 }
 
                 if (prefix is not null)
-                    versions = versions.Where(v => v.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+                {
+                    // 前缀必须带上「.」，否则 20.2 会同时匹配到 20.20.x、20.2 与 20.21.x。
+                    // 早期版本按裸前缀 StartsWith 过滤：MC 1.20.2 的 NeoForge 前缀是 "20.2"，
+                    // 结果把 20.20、20.21 等不相干版本也列了出来，用户选中就装错。
+                    var dotted = prefix.EndsWith('.') ? prefix : prefix + ".";
+
+                    versions = versions
+                        .Where(v => v.StartsWith(dotted, StringComparison.Ordinal) ||
+                                    string.Equals(v, prefix.TrimEnd('.'), StringComparison.Ordinal))
+                        .ToList();
+                }
 
                 versions = versions.Where(v => !v.Contains('-')).Distinct().ToList();
 

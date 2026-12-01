@@ -60,8 +60,20 @@ public partial class App : Application
             var main = AppInstance.FindOrRegisterForKey("LLCL_Main");
             if (!main.IsCurrent)
             {
-                // 已存在实例：把激活请求转过去后退出当前进程
-                _ = main.RedirectActivationToAsync(activated);
+                // 已存在实例：把激活请求转过去后退出当前进程。
+                // 这里必须等重定向完成再退出——`_ = ...` 是发射后不管，
+                // Exit() 会先执行，进程结束时重定向还没送达，
+                // 表现是双击图标「什么也没发生」（旧窗口没被激活）。
+                try
+                {
+                    // RedirectActivationToAsync 返回 IAsyncAction，用 AsTask 转成可等待的 Task
+                    main.RedirectActivationToAsync(activated).AsTask().Wait(TimeSpan.FromSeconds(3));
+                }
+                catch (Exception ex)
+                {
+                    LLCL.Core.Logger.Warn($"转发激活请求失败: {ex.Message}");
+                }
+
                 Exit();
                 return;
             }

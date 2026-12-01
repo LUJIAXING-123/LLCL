@@ -523,7 +523,7 @@ public static class ModpackInstaller
     /// 覆盖安装已有实例时目录里有用户的存档，不能整删。
     /// </para>
     /// </summary>
-    public static void CleanupArtifacts(string instanceId, string archivePath, string versionsRoot,
+    public static void CleanupArtifacts(string instanceId, string? archivePath, string versionsRoot,
         bool instanceExistedBefore = false)
     {
         // 1. 临时压缩包

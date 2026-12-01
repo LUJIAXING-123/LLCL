@@ -127,9 +127,17 @@ public static class Http
         {
             try
             {
-                using var resp = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                // 单次请求必须有超时。
+                // 全局 HttpClient.Timeout 是 180 秒，配 3 次重试最坏要等 9 分钟；
+                // 这个方法在启动流程里被 await（例如 authlib-injector 下载），
+                // 源站无响应时界面就卡在那儿。
+                using var perRequest = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                perRequest.CancelAfter(TimeSpan.FromSeconds(20));
+
+                using var resp = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead,
+                    perRequest.Token);
                 resp.EnsureSuccessStatusCode();
-                return await resp.Content.ReadAsByteArrayAsync(ct);
+                return await resp.Content.ReadAsByteArrayAsync(perRequest.Token);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

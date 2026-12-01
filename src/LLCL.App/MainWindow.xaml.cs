@@ -397,13 +397,25 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() => TitleBarStatus.Text = text);
     }
 
-    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        // async void 在第一个 await 处就返回，窗口随后立刻销毁，
+        // 退房清理（停内核、移除转发规则）往往来不及跑完，
+        // 残留进程会占着虚拟网卡，下次联机直接失败。
+        //
+        // 改成同步等待，但必须有上限：万一 LeaveAsync 卡住，
+        // 不能让用户点关闭之后窗口关不掉。
         try
         {
-            await LLCL.Core.Link.LinkService.Instance.LeaveAsync();
+            var leave = LLCL.Core.Link.LinkService.Instance.LeaveAsync();
+
+            if (!leave.Wait(TimeSpan.FromSeconds(3)))
+                LLCL.Core.Logger.Warn("关闭窗口时退出房间超时，继续关闭");
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LLCL.Core.Logger.Warn($"关闭窗口时退出房间失败: {ex.Message}");
+        }
     }
 }
 

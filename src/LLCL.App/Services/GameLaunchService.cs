@@ -359,23 +359,92 @@ public static class GameLaunchService
 /// <summary>跟踪运行中的游戏进程。</summary>
 public static class ProcessTracker
 {
-    private static readonly HashSet<string> _running = [];
+    // 一个版本可能同时有多个进程（用户连点两次启动，或启动器重启后残留）。
+    // 之前只记「版本 → 布尔」，先退出的那个进程会把标记清掉，
+    // 即使另一个还在跑，首页也会显示成「未运行」，再点启动就会开第二份。
+    // 现在按进程 ID 记录，退出的只移除自己。
+    private static readonly Dictionary<string, HashSet<int>> _running = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object _lock = new();
 
     public static bool IsRunning(string versionId)
     {
-        lock (_lock) return _running.Contains(versionId);
+        lock (_lock)
+        {
+            if (!_running.TryGetValue(versionId, out var pids)) return false;
+
+            // 顺手清理已经不存在（被强杀、没触发 Exited）的进程
+            pids.RemoveWhere(pid => !IsAlive(pid));
+
+            if (pids.Count == 0)
+            {
+                _running.Remove(versionId);
+                return false;
+            }
+
+            return true;
+        }
     }
 
     public static void Track(string versionId, System.Diagnostics.Process process)
     {
-        lock (_lock) _running.Add(versionId);
+        var pid = process.Id;
 
-        process.EnableRaisingEvents = true;
-        process.Exited += (_, _) =>
+        lock (_lock)
         {
-            lock (_lock) _running.Remove(versionId);
-        };
+            if (!_running.TryGetValue(versionId, out var pids))
+            {
+                pids = [];
+                _running[versionId] = pids;
+            }
+
+            pids.Add(pid);
+        }
+
+        try
+        {
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) =>
+            {
+                lock (_lock)
+                {
+                    if (_running.TryGetValue(versionId, out var set))
+                    {
+                        set.Remove(pid);
+                        if (set.Count == 0) _running.Remove(versionId);
+                    }
+                }
+            };
+
+            // 极端情况：注册事件前进程就已经退出了，Exited 不会再触发
+            if (process.HasExited)
+            {
+                lock (_lock)
+                {
+                    if (_running.TryGetValue(versionId, out var set))
+                    {
+                        set.Remove(pid);
+                        if (set.Count == 0) _running.Remove(versionId);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"跟踪游戏进程失败 {versionId}: {ex.Message}");
+        }
+    }
+
+    private static bool IsAlive(int pid)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }
 
