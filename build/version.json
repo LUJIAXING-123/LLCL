@@ -22,12 +22,13 @@
   "major": 1,
   "minor": 0,
   "patch": 0,
-  "stage": "beta",
+  "stage": "preview",
   "stageNumber": 1,
   "productName": "LL Craft Launcher",
   "productShortName": "LLCL",
   "company": "LL STUDIO"
 }
+
 
 
 
