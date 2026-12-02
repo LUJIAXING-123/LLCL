@@ -98,7 +98,20 @@ public static class ModScanner
     {
         var result = new List<ModEntry>();
 
-        var gameDir = VersionSettings.Load(versionId).GetGameDir(versionId);
+        // 配置损坏或版本目录异常时，GetGameDir 会抛。
+        // 这个调用来自 UI 事件，抛出去就会崩掉 App——
+        // 这里兜住并返回空列表，由界面显示「读取失败」。
+        string gameDir;
+        try
+        {
+            gameDir = VersionSettings.Load(versionId).GetGameDir(versionId);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, $"读取版本目录失败 {versionId}");
+            return result;
+        }
+
         var modsDir = Path.Combine(gameDir, "mods");
         if (!Directory.Exists(modsDir)) return result;
 
@@ -568,5 +581,6 @@ public static class ModScanner
 
     #endregion
 }
+
 
 

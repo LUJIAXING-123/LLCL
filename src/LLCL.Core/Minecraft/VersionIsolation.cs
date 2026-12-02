@@ -171,25 +171,19 @@ public static class VersionIsolation
             var dst = Path.Combine(target, sub);
             Directory.CreateDirectory(dst);
 
-            var copied = CopyMissing(src, dst);
-            moved += copied;
+            moved += CopyMissing(src, dst);
 
-            // 复制完再删源，否则两个位置各留一份，磁盘直接翻倍。
-            // 之前只复制不删，用户切一次隔离模式就多占一份空间，
-            // 而且之后改哪份都不确定。
-            // 只在「全部复制成功」时才删源：删一半留一半比占空间更糟。
-            if (copied > 0 && !HasMissing(src, dst))
-            {
-                try
-                {
-                    Directory.Delete(src, true);
-                    Logger.Info($"版本隔离迁移：已移除源目录 {src}");
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn($"版本隔离迁移：删除源目录失败 {src}: {ex.Message}");
-                }
-            }
+            // 绝不删除源目录。
+            //
+            // 之前为了省磁盘加过「复制完就删源」，但复制是「目标存在就跳过」，
+            // 于是出现这条数据丢失路径：
+            //   目标里有一份旧存档，源里是较新的存档
+            //   → 跳过不覆盖 → 完整性检查只比对「文件是否存在」→ 通过
+            //   → 删掉源目录 → 玩家较新的存档永久丢失
+            // saves 与 config 都在迁移列表里，这是最不能出事的数据。
+            //
+            // 现在改成「源较新就覆盖」，并且无论如何都保留源目录。
+            // 代价是两个位置各留一份（磁盘翻倍），换来的是不可能丢档。
         }
 
         if (moved > 0)
@@ -214,10 +208,21 @@ public static class VersionIsolation
                 var relative = Path.GetRelativePath(sourceDir, file);
                 var dest = Path.Combine(targetDir, relative);
 
-                if (File.Exists(dest)) continue;
-
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(file, dest, false);
+
+                // 目标不存在 → 直接复制。
+                // 目标已存在 → 只有「源更新」时才覆盖。
+                //
+                // 之前是无条件跳过已存在的文件，导致目标里的旧存档
+                // 永远压住源里的新存档：玩家在隔离模式下玩了几小时，
+                // 切回共享目录看到的还是几天前的档。
+                var shouldCopy = !File.Exists(dest) ||
+                                 File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(dest);
+
+                if (!shouldCopy) continue;
+
+                // overwrite 时保留源文件的修改时间，否则下次比较会失真
+                File.Copy(file, dest, overwrite: true);
                 count++;
             }
         }
@@ -229,29 +234,6 @@ public static class VersionIsolation
         return count;
     }
 
-    /// <summary>
-    /// 源目录里是否还有目标目录没覆盖到的文件。
-    /// 用来决定「迁移后能否安全删源」——还有漏的就别删，避免数据丢失。
-    /// </summary>
-    private static bool HasMissing(string sourceDir, string targetDir)
-    {
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
-            {
-                var relative = Path.GetRelativePath(sourceDir, file);
-                if (!File.Exists(Path.Combine(targetDir, relative))) return true;
-            }
-
-            return false;
-        }
-        catch (Exception ex)
-        {
-            // 判断不了就当「还有遗漏」，保守保留源目录
-            Logger.Warn($"检查迁移完整性失败 {sourceDir}: {ex.Message}");
-            return true;
-        }
-    }
 
     /// <summary>该版本是否隔离（便捷方法）。</summary>
     public static bool IsIsolated(string versionId) => Resolve(versionId).Isolated;

@@ -244,10 +244,26 @@ public sealed partial class ModsPanel : UserControl
     }
 
     private async void EnableSelected_Click(object sender, RoutedEventArgs e)
-        => await ApplyBatchAsync(true);
+    {
+        try { await ApplyBatchAsync(true); }
+        catch (Exception ex)
+        {
+            // async void 里漏出去的异常会直接打崩整个 App，
+            // 而模组页是公测用户点得最多的地方，必须兜住。
+            Logger.Error(ex, "批量启用模组失败");
+            await ShowMessageAsync("操作失败", ex.Message);
+        }
+    }
 
     private async void DisableSelected_Click(object sender, RoutedEventArgs e)
-        => await ApplyBatchAsync(false);
+    {
+        try { await ApplyBatchAsync(false); }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "批量禁用模组失败");
+            await ShowMessageAsync("操作失败", ex.Message);
+        }
+    }
 
     private async Task ApplyBatchAsync(bool enabled)
     {
@@ -460,7 +476,17 @@ public sealed partial class ModsPanel : UserControl
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await LoadAsync();
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        // LoadAsync 内部已有 try/catch，这里再包一层：
+        // 未来若在 LoadAsync 之外加了逻辑，不至于直接崩 App。
+        try { await LoadAsync(); }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "刷新模组列表失败");
+            await ShowMessageAsync("刷新失败", ex.Message);
+        }
+    }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
@@ -509,6 +535,11 @@ public sealed partial class ModsPanel : UserControl
             ApplyFilter();
             UpdateSummary();
         }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "切换模组状态后刷新失败");
+            await ShowMessageAsync("刷新失败", ex.Message);
+        }
         finally
         {
             LoadingRing.IsActive = false;
@@ -543,6 +574,11 @@ public sealed partial class ModsPanel : UserControl
             _all = await Task.Run(() => ModScanner.Scan(_versionId));
             ApplyFilter();
             UpdateSummary();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "删除模组后刷新失败");
+            await ShowMessageAsync("刷新失败", ex.Message);
         }
         finally
         {
@@ -619,4 +655,7 @@ public sealed class ModUpdateChoice : System.ComponentModel.INotifyPropertyChang
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 }
+
+
+
 
