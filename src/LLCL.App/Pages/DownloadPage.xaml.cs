@@ -1014,26 +1014,40 @@ public sealed partial class DownloadPage : Page
     /// 是否与当前整合包兼容，启动器判断不可靠；让用户自己去页面看清再决定更稳妥。
     /// </para>
     /// </summary>
-    private void DetailDependency_ItemClick(object sender, ItemClickEventArgs e)
+    private async void DetailDependency_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not DependencyItem dep) return;
         if (string.IsNullOrWhiteSpace(dep.ProjectId)) return;
 
         var isCurseForge = _detailCard?.Source == "CurseForge";
+        var source = isCurseForge ? ResourceSource.CurseForge : ResourceSource.Modrinth;
 
-        // CurseForge 用数字 projectId 时 /mc-mods/project/{id} 是稳定跳转路径；
-        // Modrinth 的 /mod/{id} 也接受项目 ID，两个都不用再查接口。
-        var url = isCurseForge
-            ? $"https://www.curseforge.com/minecraft/mc-mods/project/{dep.ProjectId}"
-            : $"https://modrinth.com/mod/{dep.ProjectId}";
-
+        // 跳到启动器内的资源详情页，而不是把浏览器唤起。
+        // 用户在启动器里点前置，本意是「看看这个前置要装哪个版本」，
+        // 丢到网页反而要多一步复制粘贴，也看不到和当前实例的适配情况。
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            // 先取项目信息，拿到名字、图标与简介，详情页才有内容可显示
+            var name = await ResourceService.GetProjectNameAsync(source, dep.ProjectId);
+
+            var card = new ResourceCard
+            {
+                Id = dep.ProjectId,
+                Name = name ?? dep.ProjectId,
+                Summary = dep.Label,
+                Source = isCurseForge ? "CurseForge" : "Modrinth"
+            };
+
+            // 前置一定是模组：先切到模组分区再打开详情。
+            // 顺序不能反——SelectSection 会触发 Nav_SelectionChanged → ApplySection，
+            // 那一步会把详情页重置掉，先开详情会被立刻清空。
+            SelectSection("mod");
+            OpenResourceDetail(card);
         }
         catch (Exception ex)
         {
-            Logger.Warn($"打开前置项目页失败 {url}: {ex.Message}");
+            Logger.Warn($"打开前置详情失败 {dep.ProjectId}: {ex.Message}");
+            SetStatus("无法打开前置详情：" + ex.Message);
         }
     }
 

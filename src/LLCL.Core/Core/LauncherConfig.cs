@@ -79,9 +79,12 @@ public sealed class DownloadSources
     {
         Assets =
         [
+            // 默认只启用官方 CDN 与 MCMirror。
+            // BMCLAPI 的 assets 与官方 CDN 内容一致，三源同时开会把同一个文件
+            // 分三次探测，反而拖慢首字节；需要时用户可在设置里自行勾选。
             new SourceOption { Name = "官方 CDN", BaseUrl = "https://resources.download.minecraft.net", Priority = 0 },
-            new SourceOption { Name = "BMCLAPI", BaseUrl = "https://bmclapi2.bangbang93.com/assets", Priority = 1 },
-            new SourceOption { Name = "MCMirror", BaseUrl = "https://mirror.minguncle.cn/assets", Enabled = false, Priority = 2 }
+            new SourceOption { Name = "BMCLAPI", BaseUrl = "https://bmclapi2.bangbang93.com/assets", Enabled = false, Priority = 1 },
+            new SourceOption { Name = "MCMirror", BaseUrl = "https://mirror.minguncle.cn/assets", Priority = 2 }
         ],
         Game =
         [
