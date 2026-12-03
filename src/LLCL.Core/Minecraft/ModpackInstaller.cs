@@ -323,10 +323,20 @@ public static class ModpackInstaller
     /// </summary>
     private static void CreateInstanceVersion(string instanceId, string sourceId, string versionsRoot)
     {
-        var sourceJson = Path.Combine(versionsRoot, sourceId, sourceId + ".json");
-        if (!File.Exists(sourceJson))
+        // 版本 json 的文件名未必等于目录名。
+        // Forge / NeoForge 安装器写出的目录名与 json 名偶尔不一致
+        // （例如目录 neoforge-21.1.80、json 21.1.80.json），
+        // 直接拼 sourceId + ".json" 会判定为「找不到」，实例于是没有版本文件，
+        // 在版本列表里显示成「缺少版本 JSON」的损坏项。
+        var sourceDir = Path.Combine(versionsRoot, sourceId);
+        var sourceJson = FindVersionJson(sourceDir, sourceId);
+
+        if (sourceJson is null)
         {
-            Logger.Warn($"[整合包] 找不到版本文件 {sourceJson}，实例可能无法直接启动");
+            // 兜底：源目录里没有任何 json 时，至少把可用的加载器信息落成一个
+            // 最小可启动的版本文件，而不是留下一个没有 json 的空壳。
+            Logger.Warn($"[整合包] 源版本 {sourceId} 缺少版本 JSON，改用最小骨架生成实例文件");
+            WriteFallbackInstanceJson(instanceId, versionsRoot, sourceId);
             return;
         }
 
@@ -385,6 +395,104 @@ public static class ModpackInstaller
         catch (Exception ex)
         {
             Logger.Warn($"[整合包] 生成实例版本文件失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 在版本目录里找版本 JSON。
+    /// <para>
+    /// 优先 <c>&lt;目录名&gt;.json</c>，找不到就取目录内任意一个「看起来像版本文件」
+    /// 的 json（含 id / mainClass / libraries 任一字段）。
+    /// 安装器写出的文件名与目录名不一致时，这一步能把实例救回来。
+    /// </para>
+    /// </summary>
+    private static string? FindVersionJson(string versionDir, string versionId)
+    {
+        if (!Directory.Exists(versionDir)) return null;
+
+        var exact = Path.Combine(versionDir, versionId + ".json");
+        if (File.Exists(exact) && new FileInfo(exact).Length > 2) return exact;
+
+        foreach (var candidate in Directory.EnumerateFiles(versionDir, "*.json"))
+        {
+            try
+            {
+                if (new FileInfo(candidate).Length <= 2) continue;
+
+                using var stream = File.OpenRead(candidate);
+                using var doc = System.Text.Json.JsonDocument.Parse(stream);
+                var root = doc.RootElement;
+
+                if (root.TryGetProperty("id", out _) ||
+                    root.TryGetProperty("mainClass", out _) ||
+                    root.TryGetProperty("libraries", out _))
+                {
+                    Logger.Info($"[整合包] 版本 {versionId} 的 JSON 实际文件名是 {Path.GetFileName(candidate)}");
+                    return candidate;
+                }
+            }
+            catch
+            {
+                // 坏文件跳过
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 源版本完全没有版本 JSON 时的兜底：写一个最小可启动的骨架。
+    /// <para>
+    /// 这种情形通常出现在安装器半路失败、或用户手动动过 versions 目录。
+    /// 与其留一个没有 json 的目录被标成「损坏」，不如写个骨架——
+    /// 至少实例能被识别、能进设置页，用户还有机会修。
+    /// </para>
+    /// </summary>
+    private static void WriteFallbackInstanceJson(string instanceId, string versionsRoot,
+        string sourceId)
+    {
+        try
+        {
+            var instanceDir = Path.Combine(versionsRoot, instanceId);
+            Directory.CreateDirectory(instanceDir);
+
+            // 从加载器 id 里推游戏版本：26.3-Fabric-0.20.1 → 26.3
+            var gameVersion = sourceId;
+            foreach (var marker in new[] { "-Fabric-", "-Forge-", "-NeoForge-", "-Quilt-" })
+            {
+                var index = sourceId.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (index > 0) { gameVersion = sourceId[..index]; break; }
+            }
+
+            var skeleton = new JsonObject
+            {
+                ["id"] = instanceId,
+                ["type"] = "release",
+                ["mainClass"] = "net.minecraft.client.main.Main",
+                ["inheritsFrom"] = gameVersion,
+                ["llclParent"] = gameVersion,
+                ["libraries"] = new JsonArray(),
+                ["arguments"] = new JsonObject
+                {
+                    ["game"] = new JsonArray(),
+                    ["jvm"] = new JsonArray()
+                }
+            };
+
+            var path = Path.Combine(instanceDir, instanceId + ".json");
+            if (File.Exists(path)) return;
+
+            File.WriteAllText(path, skeleton.ToJsonString(new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            }));
+
+            Logger.Info($"[整合包] 已为 {instanceId} 写入最小版本文件（依赖 {gameVersion}）");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, $"[整合包] 写入最小版本文件失败 {instanceId}");
         }
     }
 
@@ -1090,5 +1198,6 @@ public static class ModpackInstaller
         return null;
     }
 }
+
 
 
